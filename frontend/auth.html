@@ -1,0 +1,35 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Resume Blaster · Workspace access</title>
+  <link rel="stylesheet" href="/styles.css?v=7.4">
+  <link rel="stylesheet" href="/workspace.css?v=7">
+  <script src="/auth.js?v=1" defer></script>
+</head>
+<body>
+  <main class="app-layout workspace-auth">
+    <section class="auth-card" aria-labelledby="authTitle">
+      <div class="auth-identity">
+        <span class="auth-brand-mark" aria-hidden="true">↗</span>
+        <span>Resume Blaster</span>
+      </div>
+      <h1 id="authTitle">Workspace access</h1>
+      <p id="authDescription">Checking workspace…</p>
+      <form id="authForm" method="post">
+        <label for="authEmail">Email address</label>
+        <input id="authEmail" type="email" name="email" autocomplete="username" maxlength="254" required>
+        <label for="authPassword">Password</label>
+        <input id="authPassword" type="password" name="password" autocomplete="current-password" maxlength="128" required>
+        <div id="authConfirmationRow" class="auth-confirmation" hidden>
+          <label for="authConfirmation">Confirm password</label>
+          <input id="authConfirmation" type="password" autocomplete="new-password" maxlength="128">
+        </div>
+        <p id="authError" class="auth-error" role="alert"></p>
+        <button id="authSubmit" class="btn-primary" type="submit" disabled>Continue</button>
+      </form>
+    </section>
+  </main>
+</body>
+</html>

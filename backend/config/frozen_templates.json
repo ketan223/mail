@@ -1,0 +1,34 @@
+{
+  "_README": "DO NOT MODIFY THIS FILE. These are the permanently locked, golden email templates and resume mappings approved by Ketan Tiwari. 0% money/compensation/salary mentions.",
+  "locked_date": "2026-12-15",
+  "status": "FROZEN_LOCKED",
+  "templates": {
+    "mumbai_internship": {
+      "tier": "mumbai",
+      "name": "Mumbai MMR AI Role (Full-Time or Internship)",
+      "target_audience": "Mumbai / Navi Mumbai / Thane / Pune MMR tech companies & startups",
+      "subject": "Opportunity in AI Role - Ketan Tiwari - {{company}}",
+      "body": "Dear {{company}} Team,\n\nI hope you are doing well.\n\nI am writing to express my strong interest in joining {{company}} for an AI-based role—either a full-time position or an internship opportunity—with the objective of contributing directly to your AI team.\n\nHaving completed my B.Tech in Computer Science in 2026 from Mumbai, I bring hands-on internship experience from Halliburton, Sapphire Infocom, and ONGC, working directly on practical AI and engineering deliverables.\n\nBased in Mumbai, I am available to join immediately for either a full-time AI role or an AI internship.\n\nPlease find my updated resume attached. I would welcome a brief 10–15 minute conversation.\n\nThank you for your time and consideration.\n\nBest regards,\nKetan Tiwari\ntiwariketan045@gmail.com",
+      "resume_source_file": "backend/data/Ketan_Resume_2026_Tech.pdf",
+      "resume_attachment_filename": "Ketan_Tiwari_Resume.pdf"
+    },
+    "india_tech": {
+      "tier": "india_tech",
+      "name": "All India AI Role (Full-Time or Internship)",
+      "target_audience": "All Indian companies, tech hubs, and Indian Remote",
+      "subject": "Opportunity in AI Role - Ketan Tiwari - {{company}}",
+      "body": "Dear {{company}} Talent Team,\n\nI hope you are doing well.\n\nI am writing to express my strong interest in joining {{company}} for an AI-based role—either a full-time position or an internship opportunity—with the objective of driving immediate impact on your AI initiatives.\n\nHaving completed my B.Tech in Computer Science in 2026, I bring hands-on internship experience from Halliburton, Sapphire Infocom, and ONGC, contributing directly to real-world AI and engineering deliverables.\n\nI am available to start immediately for either a full-time AI role or an AI internship.\n\nPlease find my updated resume attached. I would welcome 10–15 minutes for a brief introductory conversation.\n\nThank you for your time and consideration.\n\nBest regards,\nKetan Tiwari\ntiwariketan045@gmail.com",
+      "resume_source_file": "backend/data/Ketan_Resume_2026_Tech.pdf",
+      "resume_attachment_filename": "Ketan_Tiwari_Resume.pdf"
+    },
+    "foreign_remote": {
+      "tier": "foreign",
+      "name": "Foreign & Global Remote AI Role (Full-Time or Internship)",
+      "target_audience": "US, UK, Europe, APAC, Worldwide Remote",
+      "subject": "Opportunity in AI Role - Ketan Tiwari - {{company}}",
+      "body": "Dear {{company}} Talent Team,\n\nI hope you are doing well.\n\nI am writing to express my strong interest in joining {{company}} for an AI-based role—either a full-time position or an internship opportunity—with the objective of driving immediate impact on your AI team.\n\nHaving completed my B.Tech in Computer Science in 2026, I bring hands-on internship experience from Halliburton, Sapphire Infocom, and ONGC, contributing directly to production AI and engineering deliverables.\n\nI am available immediately in a remote capacity for either a full-time AI role or an AI internship, with full flexibility to work in your team's time zone.\n\nPlease find my updated resume attached. I would welcome 10–15 minutes for a brief introductory conversation.\n\nThank you for your time and consideration.\n\nBest regards,\nKetan Tiwari\ntiwariketan045@gmail.com",
+      "resume_source_file": "backend/data/Ketan_Resume_2026_Tech.pdf",
+      "resume_attachment_filename": "Ketan_Tiwari_TECH.pdf"
+    }
+  }
+}

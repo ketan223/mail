@@ -1,6 +1,206 @@
 // Resume Blaster - Frontend Controller with Autopilot Batch Runner
 document.addEventListener('DOMContentLoaded', () => {
   const API_BASE = window.location.protocol === 'file:' ? 'http://localhost:5000' : '';
+  const workspaceTheme = document.getElementById('workspaceTheme');
+  const workspace = document.querySelector('.app-layout');
+  const logoutButton = document.getElementById('workspaceLogout');
+
+  async function fetch(input, options) {
+    const response = await window.fetch(input, options);
+    if (response.status === 401 && new URL(response.url, location.href).pathname.startsWith('/api/')) {
+      location.replace('/login');
+    }
+    return response;
+  }
+
+  logoutButton.addEventListener('click', async () => {
+    logoutButton.disabled = true;
+    try {
+      const response = await fetch(API_BASE + '/api/auth/logout', { method: 'POST' });
+      if (!response.ok) throw new Error('Sign-out failed.');
+      location.replace('/login');
+    } catch {
+      logoutButton.disabled = false;
+      showToast('Could not sign out. Try again.', 'error');
+    }
+  });
+  fetch(API_BASE + '/api/auth/session')
+    .then(response => response.json())
+    .then(session => { logoutButton.hidden = !(session.enabled && session.email); })
+    .catch(() => {});
+
+  function applyWorkspaceTheme(theme) {
+    const selected = [...workspaceTheme.options].some(option => option.value === theme) ? theme : 'cobalt';
+    workspace.dataset.theme = selected;
+    workspaceTheme.value = selected;
+  }
+  try {
+    applyWorkspaceTheme(localStorage.getItem('resumeBlasterTheme'));
+  } catch {
+    applyWorkspaceTheme('cobalt');
+  }
+  workspaceTheme.addEventListener('change', () => {
+    applyWorkspaceTheme(workspaceTheme.value);
+    try {
+      localStorage.setItem('resumeBlasterTheme', workspaceTheme.value);
+    } catch {
+      // Keep the current theme when browser storage is unavailable.
+    }
+  });
+
+  const senderList = document.getElementById('autoSenderListContainer');
+  const senderDialog = document.getElementById('senderDialog');
+  const senderForm = document.getElementById('senderForm');
+  const senderEmail = document.getElementById('senderAccountEmail');
+  const senderPassword = document.getElementById('senderAccountPassword');
+  const senderLimit = document.getElementById('senderAccountLimit');
+  const senderSave = document.getElementById('senderSaveBtn');
+  const senderCancel = document.getElementById('senderCancelBtn');
+  const senderError = document.getElementById('senderFormError');
+  const senderRemoveDialog = document.getElementById('senderRemoveDialog');
+  const senderRemoveConfirm = document.getElementById('senderRemoveConfirm');
+  const senderRemoveCancel = document.getElementById('senderRemoveCancel');
+  let removalTarget = null;
+  let editedSender = null;
+  let senderRows = [];
+  let senderSettings = { defaultLimit: 100, maxLimit: 150 };
+
+  function openSenderDialog(account = null) {
+    editedSender = account;
+    senderForm.reset();
+    senderError.textContent = '';
+    senderEmail.value = account?.user || '';
+    senderEmail.readOnly = Boolean(account);
+    senderPassword.required = !account;
+    document.getElementById('senderPasswordRow').hidden = Boolean(account);
+    senderLimit.value = account?.limit || senderSettings.defaultLimit;
+    senderLimit.max = senderSettings.maxLimit;
+    document.getElementById('senderDialogTitle').textContent = account ? 'Edit daily limit' : 'Add sender';
+    document.getElementById('senderDialogIntro').textContent = account
+      ? 'Set how many emails this account can send per day.'
+      : 'Connect a Gmail or Google Workspace account.';
+    senderSave.textContent = account ? 'Save limit' : 'Verify and add';
+    senderDialog.showModal();
+    (account ? senderLimit : senderEmail).focus();
+  }
+
+  function renderSenders(accounts, capacity) {
+    senderRows = accounts;
+    renderBounceMailboxes(accounts);
+    const active = accounts.filter(account => account.active);
+    window.__activeSenderAccounts = active.map(account => account.user);
+    document.getElementById('autoSenderCountBadge').textContent =
+      `${active.length} active · ${capacity.toLocaleString()} emails / day`;
+    const signature = JSON.stringify(accounts);
+    if (senderList.dataset.accounts === signature) return;
+    senderList.dataset.accounts = signature;
+    senderList.replaceChildren();
+    if (!accounts.length) senderList.textContent = 'Connect a sender to start a campaign.';
+    for (const account of accounts) {
+      const row = document.createElement('div');
+      row.className = 'sender-account-row';
+      const identity = document.createElement('div');
+      identity.className = 'sender-account-identity';
+      const address = document.createElement('strong');
+      address.textContent = account.user;
+      const quota = document.createElement('span');
+      quota.textContent = account.active
+        ? `${account.sentToday} / ${account.limit}${account.status === 'gmail-limited' ? ' · Gmail limit' : account.status === 'capped' ? ' · Limit reached' : ' sent today'}`
+        : 'Inactive';
+      identity.append(address, quota);
+      const edit = document.createElement('button');
+      edit.type = 'button';
+      edit.className = 'btn-subtle';
+      edit.textContent = 'Edit limit';
+      edit.setAttribute('aria-label', 'Edit daily limit for ' + account.user);
+      edit.addEventListener('click', () => openSenderDialog(account));
+      const remove = document.createElement('button');
+      remove.type = 'button';
+      remove.className = 'btn-remove-sender';
+      remove.textContent = 'Remove';
+      remove.setAttribute('aria-label', 'Remove sender ' + account.user);
+      remove.addEventListener('click', () => {
+        removalTarget = account;
+        document.getElementById('senderRemoveError').textContent = '';
+        document.getElementById('senderRemoveDescription').textContent =
+          `Disconnect ${account.user} and delete its stored app password? You can connect it again with a password later.`;
+        senderRemoveDialog.showModal();
+        senderRemoveCancel.focus();
+      });
+      const actions = document.createElement('div');
+      actions.className = 'sender-account-actions';
+      actions.append(edit, remove);
+      row.append(identity, actions);
+      senderList.append(row);
+    }
+  }
+
+  document.getElementById('addSenderBtn').addEventListener('click', () => openSenderDialog());
+  senderCancel.addEventListener('click', () => senderDialog.close());
+  senderDialog.addEventListener('close', () => { senderPassword.value = ''; });
+  senderDialog.addEventListener('cancel', event => { if (senderSave.disabled) event.preventDefault(); });
+  senderForm.addEventListener('submit', async event => {
+    event.preventDefault();
+    if (senderSave.disabled) return;
+    const editing = editedSender;
+    const dailyLimit = senderLimit.valueAsNumber;
+    const payload = editing ? { dailyLimit } : { email: senderEmail.value, appPassword: senderPassword.value, dailyLimit };
+    senderSave.disabled = senderCancel.disabled = true;
+    senderError.textContent = '';
+    senderSave.textContent = editing ? 'Saving…' : 'Verifying…';
+    try {
+      const response = await fetch(API_BASE + '/api/senders' + (editing ? '/' + encodeURIComponent(editing.id) : ''), {
+        method: editing ? 'PATCH' : 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.error || 'Could not save the sender.');
+      senderSettings = result;
+      renderSenders(result.accounts, result.capacity);
+      senderDialog.close();
+      pollAutonomousStatus();
+      verifySmtpConnection();
+      showToast(editing ? 'Daily limit updated.' : 'Gmail sender connected.', 'success');
+    } catch (error) {
+      senderError.textContent = error.message;
+    } finally {
+      senderSave.disabled = senderCancel.disabled = false;
+      senderSave.textContent = editing ? 'Save limit' : 'Verify and add';
+    }
+  });
+  senderRemoveCancel.addEventListener('click', () => senderRemoveDialog.close());
+  senderRemoveDialog.addEventListener('cancel', event => { if (senderRemoveConfirm.disabled) event.preventDefault(); });
+  document.getElementById('senderRemoveForm').addEventListener('submit', async event => {
+    event.preventDefault();
+    if (!removalTarget || senderRemoveConfirm.disabled) return;
+    const target = removalTarget;
+    const error = document.getElementById('senderRemoveError');
+    error.textContent = '';
+    senderRemoveConfirm.disabled = senderRemoveCancel.disabled = true;
+    try {
+      const response = await fetch(API_BASE + '/api/senders/' + encodeURIComponent(target.id), { method: 'DELETE' });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.error || 'Could not remove the sender.');
+      senderSettings = result;
+      renderSenders(result.accounts, result.capacity);
+      senderRemoveDialog.close();
+      pollAutonomousStatus();
+      verifySmtpConnection();
+      showToast('Sender disconnected and stored password removed.', 'success');
+    } catch (err) {
+      error.textContent = err.message;
+    } finally {
+      senderRemoveConfirm.disabled = senderRemoveCancel.disabled = false;
+    }
+  });
+  fetch(API_BASE + '/api/senders').then(response => response.json()).then(result => {
+    if (!Array.isArray(result.accounts)) return;
+    senderSettings = result;
+    renderSenders(result.accounts, result.capacity);
+  }).catch(() => {
+    document.getElementById('autoSenderCountBadge').textContent = 'Could not load senders.';
+  });
 
   // State
   let resumeFile = null;
@@ -11,7 +211,8 @@ document.addEventListener('DOMContentLoaded', () => {
   let selectedContactEmails = new Set();
   let historyMap = new Map();
   let currentStatusFilter = 'pending';
-  let lastHistorySyncCount = -1;
+  let lastHistoryRevision = null;
+  let historyRequest = 0;
   let currentResults = [];
   let activeTab = 'extractedTab';
   let campaignPollInterval = null;
@@ -171,8 +372,11 @@ document.addEventListener('DOMContentLoaded', () => {
         smtpStatusBadge.title = `Verified Accounts: ${data.user}`;
       } else {
         smtpStatusBadge.className = 'status-indicator offline';
-        smtpStatusBadge.querySelector('.status-text').textContent = 'SMTP Auth Failed';
-        showToast(data.error || 'Failed to authenticate Gmail SMTP.', 'error');
+        smtpStatusBadge.querySelector('.status-text').textContent =
+          data.totalCount === 0 ? 'Gmail disconnected' : 'Gmail connection failed';
+        smtpStatusBadge.title = data.error || (data.totalCount === 0
+          ? 'No Gmail sender is configured.'
+          : 'Could not verify the Gmail senders.');
       }
     } catch (err) {
       smtpStatusBadge.className = 'status-indicator offline';
@@ -227,6 +431,10 @@ document.addEventListener('DOMContentLoaded', () => {
     dropzoneEmpty.classList.remove('hidden');
     if (resumeParsedBadge) resumeParsedBadge.classList.add('hidden');
     cachedResumeDraft = null;
+    document.getElementById('autoResumeNameDisplay').textContent = 'No resume attached';
+    document.getElementById('autoResumeSizeDisplay').textContent = '';
+    document.getElementById('autoResumeStatusBadge').textContent = '';
+    document.getElementById('autoChangeResumeBtn').textContent = 'Upload';
     showToast('Resume attachment removed.', 'info');
   });
 
@@ -242,45 +450,48 @@ document.addEventListener('DOMContentLoaded', () => {
         body: file ? formData : undefined
       });
       const data = await res.json();
-      if (data.success && data.candidate) {
-        cachedResumeDraft = data.suggested;
-
-        // Auto-fill fields if not already typed or if new file
-        if (data.suggested.senderName) {
-          senderNameInput.value = data.suggested.senderName;
-        }
-        if (data.suggested.subject) {
-          emailSubjectInput.value = data.suggested.subject;
-        }
-        if (data.suggested.message) {
-          emailMessageInput.value = data.suggested.message;
-        }
-        updateLivePreview();
-
-        // Show parsed badge card
-        if (resumeParsedBadge) {
-          if (parsedCandidateName) parsedCandidateName.textContent = data.candidate.name || 'Candidate';
-          const contactParts = [];
-          if (data.candidate.email) contactParts.push(data.candidate.email);
-          if (data.candidate.phone) contactParts.push(data.candidate.phone);
-          if (parsedCandidateContact) parsedCandidateContact.textContent = contactParts.join(' • ');
-
-          if (parsedCandidateSkills) {
-            parsedCandidateSkills.innerHTML = '';
-            (data.candidate.skills || []).forEach(skill => {
-              const pill = document.createElement('span');
-              pill.className = 'skill-pill';
-              pill.textContent = skill;
-              parsedCandidateSkills.appendChild(pill);
-            });
-          }
-          resumeParsedBadge.classList.remove('hidden');
-        }
-
-        showToast(`✨ Resume parsed for ${data.candidate.name}! Pitch auto-drafted.`, 'success');
+      if (!res.ok || !data.success || !data.candidate) {
+        if (file) showToast(data.error || 'Could not read the resume PDF.', 'error');
+        return false;
       }
+      cachedResumeDraft = data.suggested;
+
+      // Auto-fill fields if not already typed or if new file
+      if (data.suggested.senderName) {
+        senderNameInput.value = data.suggested.senderName;
+      }
+      if (data.suggested.subject) {
+        emailSubjectInput.value = data.suggested.subject;
+      }
+      if (data.suggested.message) {
+        emailMessageInput.value = data.suggested.message;
+      }
+      updateLivePreview();
+
+      // Show parsed badge card
+      if (resumeParsedBadge) {
+        if (parsedCandidateName) parsedCandidateName.textContent = data.candidate.name || 'Candidate';
+        const contactParts = [];
+        if (data.candidate.email) contactParts.push(data.candidate.email);
+        if (data.candidate.phone) contactParts.push(data.candidate.phone);
+        if (parsedCandidateContact) parsedCandidateContact.textContent = contactParts.join(' • ');
+
+        if (parsedCandidateSkills) {
+          parsedCandidateSkills.innerHTML = '';
+          (data.candidate.skills || []).forEach(skill => {
+            const pill = document.createElement('span');
+            pill.className = 'skill-pill';
+            pill.textContent = skill;
+            parsedCandidateSkills.appendChild(pill);
+          });
+        }
+        resumeParsedBadge.classList.remove('hidden');
+      }
+
+      return true;
     } catch (err) {
-      console.warn('Resume extraction note:', err);
+      if (file) showToast('Could not upload the resume PDF.', 'error');
+      return false;
     }
   }
 
@@ -308,9 +519,9 @@ document.addEventListener('DOMContentLoaded', () => {
 
   // Live Email Personalization Preview Controller
   function updateLivePreview() {
-    let sampleName = 'Akanksha Puri';
-    let sampleCompany = 'Sourcefuse';
-    let sampleEmail = 'akanksha.puri@sourcefuse.com';
+    let sampleName = 'Jordan Lee';
+    let sampleCompany = 'Example Company';
+    let sampleEmail = 'recruiter@example.test';
 
     if (Array.isArray(allContacts) && allContacts.length > 0) {
       const firstValid = allContacts.find(c => c && c.email && c.name && c.company && c.name.toLowerCase() !== 'hiring manager') || allContacts[0];
@@ -348,8 +559,11 @@ document.addEventListener('DOMContentLoaded', () => {
   if (emailMessageInput) emailMessageInput.addEventListener('input', updateLivePreview);
   if (senderNameInput) senderNameInput.addEventListener('input', updateLivePreview);
 
-  function handleResumeSelection(file) {
+  let resumeUploadPending = false;
+
+  async function handleResumeSelection(file) {
     if (!file) return;
+    if (resumeUploadPending) return;
 
     const isPdf = file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf');
     if (!isPdf) {
@@ -362,12 +576,21 @@ document.addEventListener('DOMContentLoaded', () => {
       return;
     }
 
+    resumeUploadPending = true;
+    try {
+      if (!await extractResumeProfile(file)) return;
+    } finally {
+      resumeUploadPending = false;
+    }
+
     resumeFile = file;
     hasPreloadedResume = true;
     fileNameDisplay.textContent = file.name;
     fileSizeDisplay.textContent = formatBytes(file.size);
 
     const autoResumeName = document.getElementById('autoResumeNameDisplay');
+    document.getElementById('autoResumeStatusBadge').textContent = 'Ready';
+    document.getElementById('autoChangeResumeBtn').textContent = 'Replace';
     const autoResumeSize = document.getElementById('autoResumeSizeDisplay');
     if (autoResumeName) autoResumeName.textContent = file.name;
     if (autoResumeSize) autoResumeSize.textContent = `Attached from local upload (${formatBytes(file.size)})`;
@@ -376,8 +599,6 @@ document.addEventListener('DOMContentLoaded', () => {
     dropzoneFilled.classList.remove('hidden');
     showToast(`Attached: ${file.name}`, 'success');
 
-    // Auto-parse candidate details and pitch
-    extractResumeProfile(file);
   }
 
   async function checkDefaultResume() {
@@ -394,10 +615,14 @@ document.addEventListener('DOMContentLoaded', () => {
         const autoResumeName = document.getElementById('autoResumeNameDisplay');
         const autoResumeSize = document.getElementById('autoResumeSizeDisplay');
         if (autoResumeName) autoResumeName.textContent = data.filename;
-        if (autoResumeSize) autoResumeSize.textContent = `Pre-loaded from workspace root (${formatBytes(data.size)})`;
+        if (autoResumeSize) autoResumeSize.textContent = `Default resume · ${formatBytes(data.size)}`;
 
+        document.getElementById('autoResumeStatusBadge').textContent = 'Ready';
         // Auto-extract candidate profile from preloaded resume
         extractResumeProfile();
+      } else {
+        document.getElementById('autoResumeNameDisplay').textContent = 'No resume attached';
+        document.getElementById('autoChangeResumeBtn').textContent = 'Upload';
       }
     } catch (e) {}
   }
@@ -450,24 +675,31 @@ document.addEventListener('DOMContentLoaded', () => {
   // -------------------------------------------------------------
   // 5. Contacts & Sent History Loading
   // -------------------------------------------------------------
+  function contactDeliveryState(entry) {
+    if (!entry) return 'pending';
+    if (entry.status === 'bounced' || entry.bounced) return 'bounced';
+    if (entry.status === 'sent') return 'sent';
+    if (/^(?:failed|skipped)/.test(entry.status || '')) return 'failed';
+    return 'pending';
+  }
+
   async function loadHistory() {
+    const request = ++historyRequest;
     try {
       const res = await fetch(`${API_BASE}/api/history`);
       const data = await res.json();
+      if (!res.ok || request !== historyRequest) return;
       historyMap = new Map();
-      sentEmailsSet = new Set();
-
-      (data.history || []).forEach(item => {
-        const cleanEmail = (item.email || '').toLowerCase().trim();
-        if (cleanEmail) {
-          historyMap.set(cleanEmail, item);
-          if (item.status === 'sent') {
-            sentEmailsSet.add(cleanEmail);
-          }
-        }
-      });
+      for (const item of data.history || []) {
+        const email = (item.email || '').toLowerCase().trim();
+        const state = contactDeliveryState(item);
+        if (!email || state === 'pending') continue;
+        if (!['sent', 'bounced'].includes(state) && contactDeliveryState(historyMap.get(email)) === 'bounced') continue;
+        historyMap.set(email, item);
+      }
+      sentEmailsSet = new Set(historyMap.keys());
       updateFilterCounts();
-    } catch (e) {}
+    } catch {}
   }
 
   function updateFilterCounts() {
@@ -478,9 +710,10 @@ document.addEventListener('DOMContentLoaded', () => {
     allContacts.forEach(c => {
       const cleanEmail = (c.email || '').toLowerCase().trim();
       const hist = historyMap.get(cleanEmail);
-      if (hist && hist.status === 'sent') {
+      const state = contactDeliveryState(hist);
+      if (state === 'sent') {
         sentCount++;
-      } else if (hist && hist.status === 'skipped_invalid_domain') {
+      } else if (state === 'failed' || state === 'bounced') {
         skippedCount++;
       } else {
         pendingCount++;
@@ -556,13 +789,10 @@ document.addEventListener('DOMContentLoaded', () => {
       const hist = historyMap.get(cleanEmail);
 
       // Status filter check
-      if (currentStatusFilter === 'sent') {
-        if (!hist || hist.status !== 'sent') return false;
-      } else if (currentStatusFilter === 'skipped') {
-        if (!hist || hist.status !== 'skipped_invalid_domain') return false;
-      } else if (currentStatusFilter === 'pending') {
-        if (hist && (hist.status === 'sent' || hist.status === 'skipped_invalid_domain')) return false;
-      }
+      const state = contactDeliveryState(hist);
+      if (currentStatusFilter === 'sent' && state !== 'sent') return false;
+      if (currentStatusFilter === 'skipped' && state !== 'failed' && state !== 'bounced') return false;
+      if (currentStatusFilter === 'pending' && state !== 'pending') return false;
 
       // Search query check
       if (query) {
@@ -603,29 +833,18 @@ document.addEventListener('DOMContentLoaded', () => {
       const isSelected = selectedContactEmails.has(cleanEmail);
       const hist = historyMap.get(cleanEmail);
 
-      let statusBadgeHtml = '<span class="table-status-badge pending">IN QUEUE</span>';
+      const state = contactDeliveryState(hist);
+      let statusBadgeHtml = '<span class="table-status-badge pending">In queue</span>';
       let subReason = '';
-
-      if (hist) {
-        if (hist.status === 'sent') {
-          statusBadgeHtml = '<span class="table-status-badge sent">SENT ✅</span>';
-          if (hist.timestamp) {
-            subReason = new Date(hist.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-          }
-        } else if (hist.status === 'skipped_invalid_domain') {
-          statusBadgeHtml = '<span class="table-status-badge skipped">SKIPPED 🚫</span>';
-          const err = hist.error || '';
-          if (err.includes('550 5.1.1')) {
-            subReason = 'Deactivated (550 5.1.1)';
-          } else if (err.includes('MX')) {
-            subReason = 'Dead Domain';
-          } else {
-            subReason = err.substring(0, 24);
-          }
-        } else if (hist.status === 'failed') {
-          statusBadgeHtml = '<span class="table-status-badge failed">FAILED ⚠️</span>';
-          subReason = (hist.error || 'Failed').substring(0, 24);
-        }
+      if (state === 'sent') {
+        statusBadgeHtml = '<span class="table-status-badge sent">SMTP accepted</span>';
+        if (hist.timestamp) subReason = new Date(hist.timestamp).toLocaleString();
+      } else if (state === 'bounced') {
+        statusBadgeHtml = '<span class="table-status-badge failed">Bounced</span>';
+        subReason = hist.recipientInvalid ? 'Address not found' : 'Delivery failed';
+      } else if (state === 'failed') {
+        statusBadgeHtml = '<span class="table-status-badge failed">Failed / skipped</span>';
+        subReason = (hist.error || 'Delivery did not start').slice(0, 96);
       }
 
       return `
@@ -757,10 +976,11 @@ document.addEventListener('DOMContentLoaded', () => {
   // -------------------------------------------------------------
   // 6. Manual Textarea Handling
   // -------------------------------------------------------------
-  function parseManualEmails() {
+  function parseManualEmails(deduplicate = true) {
     const raw = manualEmails.value;
     const matches = raw.match(EMAIL_REGEX) || [];
-    return Array.from(new Set(matches.map(e => e.toLowerCase())));
+    const emails = matches.map(email => email.toLowerCase());
+    return deduplicate ? [...new Set(emails)] : emails;
   }
 
   function updateManualDetectedCount() {
@@ -933,14 +1153,14 @@ document.addEventListener('DOMContentLoaded', () => {
   // -------------------------------------------------------------
   function updateSendButtonCount() {
     let count = 0;
-    if (activeTab === 'extractedTab' || activeTab === 'importPdfTab') {
+    if (activeTab !== 'manualTab') {
       if (selectedContactEmails.size > 0) {
         count = selectedContactEmails.size;
       } else {
         const pending = allContacts.filter(c => {
           const cleanEmail = (c.email || '').toLowerCase().trim();
           const hist = historyMap.get(cleanEmail);
-          return !hist || (hist.status !== 'sent' && hist.status !== 'skipped_invalid_domain');
+          return contactDeliveryState(hist) === 'pending';
         });
         count = pending.length;
       }
@@ -951,7 +1171,7 @@ document.addEventListener('DOMContentLoaded', () => {
     selectedContactCount.textContent = selectedContactEmails.size;
     const batchSize = batchSizeInput.value || 50;
     const pauseMins = pauseMinutesInput.value || 30;
-    campaignBtnLabel.textContent = `Start Autopilot Campaign (${count} remaining / ${batchSize} per ${pauseMins}m)`;
+    campaignBtnLabel.textContent = `Review campaign · ${count} contacts · ${batchSize} per batch${Number(pauseMins) ? ` · ${pauseMins} min cooldown` : ''}`;
   }
 
   batchSizeInput.addEventListener('input', async () => {
@@ -996,7 +1216,7 @@ document.addEventListener('DOMContentLoaded', () => {
     const subject = emailSubjectInput.value.trim();
     const message = emailMessageInput.value.trim();
     const batchSize = parseInt(batchSizeInput.value, 10) || 50;
-    const pauseMinutes = parseInt(pauseMinutesInput.value, 10) || 30;
+    const pauseMinutes = Number(pauseMinutesInput.value);
 
     if (!subject) {
       showToast('Please enter an email subject line.', 'error');
@@ -1012,10 +1232,10 @@ document.addEventListener('DOMContentLoaded', () => {
 
     // Determine recipients
     let recipientsList = [];
-    if (activeTab === 'extractedTab' || activeTab === 'importPdfTab') {
+    if (activeTab !== 'manualTab') {
       recipientsList = selectedContactEmails.size > 0 ? getSelectedContacts() : allContacts;
     } else {
-      const rawEmails = parseManualEmails();
+      const rawEmails = parseManualEmails(false);
       recipientsList = rawEmails.map(email => ({ email }));
     }
 
@@ -1023,20 +1243,6 @@ document.addEventListener('DOMContentLoaded', () => {
       showToast('No recipients available to send to.', 'error');
       return;
     }
-
-    // Confirmation
-    const totalBatches = Math.ceil(recipientsList.length / batchSize);
-    const confirmMsg = `Launch Autopilot Outreach Campaign?\n\n` +
-      `• Total Target Contacts: ${recipientsList.length}\n` +
-      `• Batch Size: ${batchSize} emails per run\n` +
-      `• Auto-Pause: ${pauseMinutes} minutes between batches\n` +
-      `• Intra-Email Delay: 2 - 5s (Randomized)\n` +
-      `• DNS Pre-check: Active (Skips dead domains)\n` +
-      `• Total Batches: ~${totalBatches}\n\n` +
-      `Proceed with Autopilot?`;
-
-    if (!confirm(confirmMsg)) return;
-    hasPromptedCleanup = false;
 
     const formData = new FormData();
     if (resumeFile) {
@@ -1050,10 +1256,15 @@ document.addEventListener('DOMContentLoaded', () => {
     formData.append('recipients', JSON.stringify(recipientsList));
     const isDryRun = manualDryRunCheckbox ? manualDryRunCheckbox.checked : false;
     formData.append('dryRun', isDryRun);
+    const approved = await showCampaignReview({
+      recipients: recipientsList, subject, message, resumeName: resumeFile?.name, batchSize, pauseMinutes, dryRun: isDryRun
+    });
+    if (!approved) return;
+    hasPromptedCleanup = false;
 
     try {
       startCampaignBtn.disabled = true;
-      startCampaignBtn.textContent = 'Launching Campaign...';
+      campaignBtnLabel.textContent = 'Starting campaign…';
 
       const res = await fetch(`${API_BASE}/api/campaign/start`, {
         method: 'POST',
@@ -1073,6 +1284,101 @@ document.addEventListener('DOMContentLoaded', () => {
       updateSendButtonCount();
     }
   });
+
+  const campaignReviewDialog = document.getElementById('campaignReviewDialog');
+  const reviewSummary = document.getElementById('campaignReviewSummary');
+  const reviewMetrics = document.getElementById('campaignReviewMetrics');
+  const reviewSample = document.getElementById('campaignReviewSample');
+  const reviewRecipient = document.getElementById('campaignReviewRecipient');
+  const reviewNote = document.getElementById('campaignReviewNote');
+  const reviewStart = document.getElementById('campaignReviewStart');
+
+  function setReviewMetrics(metrics) {
+    reviewMetrics.replaceChildren(...metrics.map(([name, value]) => {
+      const item = document.createElement('div');
+      const number = document.createElement('strong');
+      const label = document.createElement('span');
+      number.textContent = String(value);
+      label.textContent = name;
+      item.append(number, label);
+      return item;
+    }));
+  }
+
+  function showCampaignReview(settings) {
+    if (campaignReviewDialog.open) return Promise.resolve(false);
+    const { recipients, dryRun, audience, batchSize, pauseMinutes } = settings;
+    const controller = new AbortController();
+    let requestVersion = 0;
+    campaignReviewDialog.returnValue = '';
+    reviewStart.disabled = true;
+    reviewStart.textContent = dryRun ? 'Start dry run' : 'Start campaign';
+    reviewSample.classList.add('hidden');
+    reviewRecipient.replaceChildren();
+    setReviewMetrics([
+      ['Batch size', batchSize],
+      ['Cooldown', Number(pauseMinutes) ? `${pauseMinutes} min` : 'None'],
+      ['Mode', dryRun ? 'Dry run' : 'Live sending']
+    ]);
+    reviewNote.textContent = recipients
+      ? 'The queue can change before dispatch. DNS, sender selection, and company deduplication run again as each message is processed.'
+      : 'Autopilot discovers and validates recipients after launch. Message templates and resume variants are selected for each recipient.';
+    reviewSummary.textContent = recipients ? 'Checking the selected recipients…' : `Audience: ${audience || 'All targets'}.`;
+    reviewStart.disabled = Boolean(recipients);
+
+    async function loadSample(sampleEmail) {
+      const version = ++requestVersion;
+      reviewStart.disabled = true;
+      reviewRecipient.disabled = true;
+      try {
+        const response = await fetch(`${API_BASE}/api/campaign/review`, {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ ...settings, sampleEmail }), signal: controller.signal
+        });
+        const data = await response.json();
+        if (controller.signal.aborted || version !== requestVersion) return;
+        if (!response.ok) throw new Error(data.error || 'Campaign review failed.');
+        reviewSummary.textContent = `${data.eligible.length} of ${data.total} recipients passed the local checks.`;
+        setReviewMetrics([
+          ['Eligible', data.eligible.length], ['Duplicates', data.skipped.duplicate],
+          ['Already contacted', data.skipped.contacted], ['Suppressed', data.skipped.suppressed],
+          ['Invalid', data.skipped.invalid], ['Batch size', batchSize],
+          ['Cooldown', Number(pauseMinutes) ? `${pauseMinutes} min` : 'None'],
+          ['Mode', dryRun ? 'Dry run' : 'Live sending']
+        ]);
+        reviewRecipient.replaceChildren(...data.eligible.map(email => new Option(email, email)));
+        reviewSample.classList.toggle('hidden', !data.sample);
+        if (data.sample) {
+          reviewRecipient.value = data.sample.email;
+          document.getElementById('campaignReviewAttachment').textContent = data.sample.attachment || 'No PDF available';
+          document.getElementById('campaignReviewSubject').textContent = data.sample.subject;
+          document.getElementById('campaignReviewMessage').textContent = data.sample.message;
+          reviewStart.disabled = !data.sample.attachment;
+        } else {
+          reviewNote.textContent = 'Choose eligible recipients before starting.';
+        }
+      } catch (error) {
+        if (!controller.signal.aborted && version === requestVersion) {
+          reviewSummary.textContent = error.message || 'Could not load the campaign review.';
+          reviewSample.classList.add('hidden');
+        }
+      } finally {
+        if (!controller.signal.aborted && version === requestVersion) reviewRecipient.disabled = false;
+      }
+    }
+
+    const onChange = () => loadSample(reviewRecipient.value);
+    reviewRecipient.addEventListener('change', onChange);
+    campaignReviewDialog.showModal();
+    if (recipients) loadSample();
+    return new Promise(resolve => {
+      campaignReviewDialog.addEventListener('close', () => {
+        controller.abort();
+        reviewRecipient.removeEventListener('change', onChange);
+        resolve(campaignReviewDialog.returnValue === 'start' && !reviewStart.disabled);
+      }, { once: true });
+    });
+  }
 
   // Pause Campaign
   pauseCampaignBtn.addEventListener('click', async () => {
@@ -1211,10 +1517,10 @@ document.addEventListener('DOMContentLoaded', () => {
       statFailed.textContent = status.stats.failed || 0;
       statTotal.textContent = (allContacts && allContacts.length > 0) ? allContacts.length : (status.stats.sent + status.stats.failed + status.stats.skippedMx + status.remainingInQueue);
 
-      const currentProcessed = status.stats.sent + status.stats.skippedMx + status.stats.failed;
-      if (currentProcessed !== lastHistorySyncCount) {
-        lastHistorySyncCount = currentProcessed;
+      if (status.deliveryRevision !== lastHistoryRevision) {
+        lastHistoryRevision = status.deliveryRevision;
         loadHistory().then(() => applyFilter());
+        if (activeTab === 'vaultTab') loadVaultData();
       }
     }
 
@@ -1230,9 +1536,12 @@ document.addEventListener('DOMContentLoaded', () => {
 
     const itemsHtml = results.map(r => {
       const isSent = r.status === 'sent';
-      const isSkipped = r.status === 'skipped_invalid_domain';
-      const statusClass = isSent ? 'sent' : (isSkipped ? 'failed' : 'failed');
-      const statusLabel = isSent ? 'SENT' : (isSkipped ? 'SKIPPED (DEAD DOMAIN)' : 'FAILED');
+      const statusClass = isSent ? 'sent' : 'failed';
+      const labels = {
+        sent: 'SMTP accepted', bounced: 'Bounced', skipped_invalid_domain: 'Skipped (invalid domain)',
+        skipped_duplicate: 'Skipped (already contacted)', dry_run_sent: 'Simulated'
+      };
+      const statusLabel = labels[r.status] || 'Failed';
 
       return `
         <div class="log-entry ${statusClass}">
@@ -1292,9 +1601,29 @@ document.addEventListener('DOMContentLoaded', () => {
     }, 4500);
   }
 
-  function escapeHtml(str) {
-    if (!str) return '';
-    return str
+  function escapeHtml(val) {
+    if (val === null || val === undefined) return '';
+    if (typeof val === 'string') {
+      return val
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#039;');
+    }
+    if (Array.isArray(val)) {
+      return val.map(escapeHtml).join(', ');
+    }
+    if (typeof val === 'object') {
+      try {
+        var extracted = val.name || val.label || val.title || val.raw || val.figure || val.summary || val.badge || JSON.stringify(val);
+        if (typeof extracted === 'string') return escapeHtml(extracted);
+        return escapeHtml(String(extracted));
+      } catch (e) {
+        return escapeHtml(String(val));
+      }
+    }
+    return String(val)
       .replace(/&/g, '&amp;')
       .replace(/</g, '&lt;')
       .replace(/>/g, '&gt;')
@@ -1346,7 +1675,7 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     if (!filtered || filtered.length === 0) {
-      vaultListContainer.innerHTML = '<div class="empty-state">No matching documents or delivered contacts found in vault.</div>';
+      vaultListContainer.innerHTML = '<div class="empty-state">No matching documents or accepted sends found in the vault.</div>';
       return;
     }
 
@@ -1385,7 +1714,7 @@ document.addEventListener('DOMContentLoaded', () => {
                   <th>Recruiter Name</th>
                   <th>Email</th>
                   <th>Company</th>
-                  <th>Delivered At</th>
+                  <th>SMTP accepted at</th>
                 </tr>
               </thead>
               <tbody>
@@ -1395,7 +1724,7 @@ document.addEventListener('DOMContentLoaded', () => {
                     <td><strong>${escapeHtml(c.name || 'Hiring Manager')}</strong></td>
                     <td class="col-mono">${escapeHtml(c.email || '')}</td>
                     <td>${escapeHtml(c.company || '—')}</td>
-                    <td>${c.timestamp ? new Date(c.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : 'Delivered'}</td>
+                    <td>${c.timestamp ? new Date(c.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : 'SMTP accepted'}</td>
                   </tr>
                 `).join('')}
               </tbody>
@@ -1492,63 +1821,229 @@ document.addEventListener('DOMContentLoaded', () => {
   // 13. Autonomous 100% Hands-Free AI Outreach Controller
   // -------------------------------------------------------------
   const modeAutonomousBtn = document.getElementById('modeAutonomousBtn');
+  const modeFollowUpsBtn = document.getElementById('modeFollowUpsBtn');
+  const followUpsView = document.getElementById('followUpsView');
   const modeManualBtn = document.getElementById('modeManualBtn');
   const modeInboxBtn = document.getElementById('modeInboxBtn');
   const modeBouncesBtn = document.getElementById('modeBouncesBtn');
+  const modeForeignBtn = document.getElementById('modeForeignBtn');
+  const modeOpportunitiesBtn = document.getElementById('modeOpportunitiesBtn');
   const autonomousView = document.getElementById('autonomousView');
   const manualWorkspaceGrid = document.getElementById('manualWorkspaceGrid');
   const inboxView = document.getElementById('inboxView');
   const bouncesView = document.getElementById('bouncesView');
+  const foreignView = document.getElementById('foreignView');
+  const opportunitiesView = document.getElementById('opportunitiesView');
   const autoGoToInboxBtn = document.getElementById('autoGoToInboxBtn');
 
-  // Mode Switcher (Autonomous AI, Manual Campaign, Recruiter Responses, Bounce Cleaner)
+  const workspaceButtons = document.querySelectorAll('.header-mode-nav .mode-tab-btn');
+  const workspaceMenuBtn = document.getElementById('workspaceMenuBtn');
+  const workspaceViewName = document.getElementById('workspaceViewName');
+
+  function setWorkspaceMenu(open, restoreFocus = false) {
+    workspaceMenuBtn.setAttribute('aria-expanded', String(open));
+    workspace.classList.toggle('workspace-menu-open', open);
+    if (open) document.querySelector('.header-mode-nav [aria-current="page"]')?.focus();
+    if (restoreFocus) workspaceMenuBtn.focus();
+  }
+
+  workspaceMenuBtn.addEventListener('click', () => {
+    setWorkspaceMenu(workspaceMenuBtn.getAttribute('aria-expanded') !== 'true');
+  });
+  document.addEventListener('keydown', event => {
+    if (event.key === 'Escape' && workspaceMenuBtn.getAttribute('aria-expanded') === 'true') {
+      setWorkspaceMenu(false, true);
+    }
+  });
+  document.querySelector('.header-mode-nav').addEventListener('click', event => {
+    if (event.target.closest('.mode-tab-btn') && workspaceMenuBtn.getAttribute('aria-expanded') === 'true') {
+      setWorkspaceMenu(false, true);
+    }
+  });
+
+  function announceActiveView() {
+    workspaceButtons.forEach(button => {
+      if (button.classList.contains('active')) {
+        button.setAttribute('aria-current', 'page');
+        workspaceViewName.textContent = button.querySelector('.mode-tab-label').textContent;
+      } else {
+        button.removeAttribute('aria-current');
+      }
+    });
+  }
+  announceActiveView();
+
+  function readStoredIds(key) {
+    try {
+      const ids = JSON.parse(localStorage.getItem(key));
+      return new Set(Array.isArray(ids) ? ids : []);
+    } catch {
+      return new Set();
+    }
+  }
+
+  function rememberIds(key, ids) {
+    try {
+      localStorage.setItem(key, JSON.stringify([...ids]));
+    } catch {
+      // Alerts remain tracked in memory when storage is unavailable.
+    }
+  }
+
+  // Helper: hide all views
+  function hideAllViews() {
+    followUpsView.classList.add('hidden');
+    if (autonomousView) autonomousView.classList.add('hidden');
+    if (manualWorkspaceGrid) manualWorkspaceGrid.classList.add('hidden');
+    if (inboxView) inboxView.classList.add('hidden');
+    if (bouncesView) bouncesView.classList.add('hidden');
+    if (foreignView) {
+      foreignView.classList.add('hidden');
+      foreignView.style.display = '';
+    }
+    if (opportunitiesView) {
+      opportunitiesView.classList.add('hidden');
+      opportunitiesView.style.display = '';
+    }
+    [modeAutonomousBtn, modeManualBtn, modeFollowUpsBtn, modeInboxBtn, modeBouncesBtn, modeForeignBtn, modeOpportunitiesBtn].forEach(b => b && b.classList.remove('active'));
+  }
+
+  // Helper to ensure Lucide vector icons are rendered
+  function refreshIcons() {
+    if (window.lucide && typeof window.lucide.createIcons === 'function') {
+      window.lucide.createIcons();
+    }
+  }
+
+  // Initial icon rendering
+  refreshIcons();
+  document.querySelector('script[src*="unpkg.com/lucide"]')?.addEventListener('load', refreshIcons, { once: true });
+
+  // Mode Switcher (Autonomous AI, Manual Campaign, Recruiter Responses, Bounce Cleaner, Foreign Targets, Opportunity Radar)
   function switchToMode(mode) {
+    hideAllViews();
     if (mode === 'autonomous') {
       if (modeAutonomousBtn) modeAutonomousBtn.classList.add('active');
-      if (modeManualBtn) modeManualBtn.classList.remove('active');
-      if (modeInboxBtn) modeInboxBtn.classList.remove('active');
-      if (modeBouncesBtn) modeBouncesBtn.classList.remove('active');
       if (autonomousView) autonomousView.classList.remove('hidden');
-      if (manualWorkspaceGrid) manualWorkspaceGrid.classList.add('hidden');
-      if (inboxView) inboxView.classList.add('hidden');
-      if (bouncesView) bouncesView.classList.add('hidden');
     } else if (mode === 'manual') {
       if (modeManualBtn) modeManualBtn.classList.add('active');
-      if (modeAutonomousBtn) modeAutonomousBtn.classList.remove('active');
-      if (modeInboxBtn) modeInboxBtn.classList.remove('active');
-      if (modeBouncesBtn) modeBouncesBtn.classList.remove('active');
       if (manualWorkspaceGrid) manualWorkspaceGrid.classList.remove('hidden');
-      if (autonomousView) autonomousView.classList.add('hidden');
-      if (inboxView) inboxView.classList.add('hidden');
-      if (bouncesView) bouncesView.classList.add('hidden');
+    } else if (mode === 'follow-ups') {
+      modeFollowUpsBtn.classList.add('active');
+      followUpsView.classList.remove('hidden');
+      loadFollowUps();
     } else if (mode === 'inbox') {
       if (modeInboxBtn) modeInboxBtn.classList.add('active');
-      if (modeAutonomousBtn) modeAutonomousBtn.classList.remove('active');
-      if (modeManualBtn) modeManualBtn.classList.remove('active');
-      if (modeBouncesBtn) modeBouncesBtn.classList.remove('active');
       if (inboxView) inboxView.classList.remove('hidden');
-      if (autonomousView) autonomousView.classList.add('hidden');
-      if (manualWorkspaceGrid) manualWorkspaceGrid.classList.add('hidden');
-      if (bouncesView) bouncesView.classList.add('hidden');
       loadInboxResponses();
     } else if (mode === 'bounces') {
       if (modeBouncesBtn) modeBouncesBtn.classList.add('active');
-      if (modeAutonomousBtn) modeAutonomousBtn.classList.remove('active');
-      if (modeManualBtn) modeManualBtn.classList.remove('active');
-      if (modeInboxBtn) modeInboxBtn.classList.remove('active');
       if (bouncesView) bouncesView.classList.remove('hidden');
-      if (autonomousView) autonomousView.classList.add('hidden');
-      if (manualWorkspaceGrid) manualWorkspaceGrid.classList.add('hidden');
-      if (inboxView) inboxView.classList.add('hidden');
       loadBounceScanner();
+    } else if (mode === 'foreign') {
+      if (modeForeignBtn) modeForeignBtn.classList.add('active');
+      if (foreignView) foreignView.classList.remove('hidden');
+      loadForeignCompanies();
+    } else if (mode === 'opportunities') {
+      if (modeOpportunitiesBtn) modeOpportunitiesBtn.classList.add('active');
+      if (opportunitiesView) opportunitiesView.classList.remove('hidden');
+      loadOpportunities();
+      loadHiringScans();
     }
+    announceActiveView();
+    setTimeout(refreshIcons, 30);
   }
 
   if (modeAutonomousBtn) modeAutonomousBtn.addEventListener('click', () => switchToMode('autonomous'));
   if (modeManualBtn) modeManualBtn.addEventListener('click', () => switchToMode('manual'));
+  modeFollowUpsBtn.addEventListener('click', () => switchToMode('follow-ups'));
   if (modeInboxBtn) modeInboxBtn.addEventListener('click', () => switchToMode('inbox'));
   if (modeBouncesBtn) modeBouncesBtn.addEventListener('click', () => switchToMode('bounces'));
+  if (modeForeignBtn) modeForeignBtn.addEventListener('click', () => switchToMode('foreign'));
+  if (modeOpportunitiesBtn) modeOpportunitiesBtn.addEventListener('click', () => switchToMode('opportunities'));
   if (autoGoToInboxBtn) autoGoToInboxBtn.addEventListener('click', () => switchToMode('inbox'));
+
+  const followUpList = document.getElementById('followUpsList');
+  const followUpSummary = document.getElementById('followUpsSummary');
+  const followUpFilter = document.getElementById('followUpFilter');
+  const followUpRefresh = document.getElementById('refreshFollowUps');
+  let followUpData = null;
+  let followUpBusy = false;
+
+  function renderFollowUps() {
+    if (!followUpData) return;
+    const { items, today } = followUpData;
+    const dueCount = items.filter(item => item.due).length;
+    const filter = followUpFilter.value;
+    const visible = items.filter(item => filter === 'all' || (filter === 'due' ? item.due : !item.due));
+    const labels = { reply: 'Recruiter reply', outreach: 'Outreach', application: 'Application', deadline: 'Saved listing' };
+    followUpSummary.textContent = `${dueCount} due · ${items.length - dueCount} upcoming`;
+    followUpList.innerHTML = visible.length
+      ? visible.map(item => `<article class="follow-up-item" data-follow-up="${escapeHtml(item.id)}">
+          <div class="follow-up-item-text">
+            <span class="follow-up-tag ${item.due ? 'follow-up-due' : ''}">${labels[item.kind]}</span>
+            <h2>${escapeHtml(item.title)}</h2>
+            <p>${escapeHtml(item.description)}</p>
+            <p>${item.due ? 'Due' : 'Scheduled'} <time datetime="${escapeHtml(item.dueOn)}">${escapeHtml(item.dueOn)}</time></p>
+          </div>
+          <div class="follow-up-actions">
+            ${item.kind === 'reply' ? '<button type="button" class="btn-secondary" data-mode="inbox">Open inbox</button>' : ''}
+            <form class="follow-up-date">
+              <input type="date" required min="${escapeHtml(today)}" aria-label="New follow-up date">
+              <button type="submit" class="btn-secondary">Reschedule</button>
+            </form>
+            <button type="button" class="btn-primary" data-follow-up-done>Mark done</button>
+          </div>
+        </article>`).join('')
+      : '<p class="radar-empty-state">' + (items.length ? 'No follow-ups match this filter.' : 'You’re caught up.') + '</p>';
+  }
+
+  async function loadFollowUps(update = null) {
+    if (followUpBusy) return;
+    followUpBusy = true;
+    followUpRefresh.disabled = true;
+    if (!followUpData) followUpSummary.textContent = 'Loading follow-ups…';
+    try {
+      const options = update ? {
+        method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(update)
+      } : {};
+      const response = await fetch(`${API_BASE}/api/follow-ups`, options);
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error || 'Could not load follow-ups.');
+      followUpData = data;
+      renderFollowUps();
+      if (update) showToast(update.action === 'done' ? 'Follow-up marked done.' : 'Follow-up rescheduled.', 'success');
+    } catch (error) {
+      if (!followUpData) followUpSummary.textContent = 'Could not load follow-ups. Try Refresh.';
+      if (update) showToast(error.message, 'error');
+    } finally {
+      followUpBusy = false;
+      followUpRefresh.disabled = false;
+    }
+  }
+
+  followUpFilter.addEventListener('change', renderFollowUps);
+  followUpRefresh.addEventListener('click', () => loadFollowUps());
+  followUpList.addEventListener('click', event => {
+    const button = event.target.closest('[data-follow-up-done]');
+    if (!button) return;
+    loadFollowUps({ id: button.closest('[data-follow-up]').dataset.followUp, action: 'done' });
+  });
+  followUpList.addEventListener('submit', event => {
+    event.preventDefault();
+    const form = event.target;
+    loadFollowUps({
+      id: form.closest('[data-follow-up]').dataset.followUp, action: 'reschedule',
+      dueOn: form.querySelector('input').value
+    });
+  });
+
+  // Also handle data-mode="inbox" clicks from VIP popup
+  document.addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-mode]');
+    if (btn) switchToMode(btn.getAttribute('data-mode'));
+  });
+
 
   // Autonomous Resume Upload
   const autoChangeResumeBtn = document.getElementById('autoChangeResumeBtn');
@@ -1568,8 +2063,9 @@ document.addEventListener('DOMContentLoaded', () => {
   const autoPitchArrow = document.getElementById('autoPitchArrow');
   if (autoTogglePitchBtn && autoPitchBody && autoPitchArrow) {
     autoTogglePitchBtn.addEventListener('click', () => {
-      autoPitchBody.classList.toggle('hidden');
-      autoPitchArrow.classList.toggle('open');
+      const collapsed = autoPitchBody.classList.toggle('hidden');
+      autoPitchArrow.classList.toggle('open', !collapsed);
+      autoTogglePitchBtn.setAttribute('aria-expanded', String(!collapsed));
     });
   }
 
@@ -1591,6 +2087,7 @@ document.addEventListener('DOMContentLoaded', () => {
   const autoStatusBadge = document.getElementById('autoStatusBadge');
   const autoStatusText = document.getElementById('autoStatusText');
   const autoClockCard = document.getElementById('autoClockCard');
+  const autoClockBadge = document.getElementById('autoClockBadge');
   const autoClockTimer = document.getElementById('autoClockTimer');
   const autoClockSub = document.getElementById('autoClockSub');
 
@@ -1630,22 +2127,27 @@ document.addEventListener('DOMContentLoaded', () => {
   if (startAutonomousBtn) {
     startAutonomousBtn.addEventListener('click', async () => {
       try {
-        startAutonomousBtn.disabled = true;
-        if (startAutonomousBtnLabel) startAutonomousBtnLabel.textContent = 'Initializing Autonomous Engine...';
-
         const formData = new FormData();
         if (resumeFile) {
           formData.append('resume', resumeFile);
         }
         formData.append('senderName', (autoSenderName ? autoSenderName.value : '') || 'Ketan Tiwari');
-        formData.append('subject', (autoSubject ? autoSubject.value : '') || 'Application: Software Engineering & AI Intern - Ketan Tiwari - {{company}}');
+        formData.append('subject', (autoSubject ? autoSubject.value : '') || 'Software & AI Intern - Ketan Tiwari - {{company}}');
         formData.append('message', (autoMessage ? autoMessage.value : '') || '');
         formData.append('batchSize', (autoBatchSizeInput ? autoBatchSizeInput.value : '') || 60);
-        formData.append('pauseMinutes', (autoPauseMinutesSelect ? autoPauseMinutesSelect.value : '') || 6);
+        const pMin = autoPauseMinutesSelect ? autoPauseMinutesSelect.value : '0';
+        formData.append('pauseMinutes', (pMin !== '' && !isNaN(pMin)) ? pMin : '0');
         formData.append('location', (autoLocationSelect ? autoLocationSelect.value : '') || 'all');
-        formData.append('dailyLimit', 400);
         const isDryRun = autoDryRunCheckbox ? autoDryRunCheckbox.checked : false;
         formData.append('dryRun', isDryRun);
+        const approved = await showCampaignReview({
+          audience: autoLocationSelect.selectedOptions[0]?.textContent,
+          batchSize: formData.get('batchSize'), pauseMinutes: formData.get('pauseMinutes'), dryRun: isDryRun
+        });
+        if (!approved) return;
+        startAutonomousBtn.disabled = true;
+        if (startAutonomousBtnLabel) startAutonomousBtnLabel.textContent = 'Starting campaign…';
+
 
         const res = await fetch(`${API_BASE}/api/autonomous/start`, {
           method: 'POST',
@@ -1658,12 +2160,12 @@ document.addEventListener('DOMContentLoaded', () => {
         } else {
           showToast(data.error || 'Failed to start autonomous engine.', 'error');
           startAutonomousBtn.disabled = false;
-          if (startAutonomousBtnLabel) startAutonomousBtnLabel.textContent = 'Start 100% Autonomous Outreach';
+          if (startAutonomousBtnLabel) startAutonomousBtnLabel.textContent = 'Start campaign';
         }
       } catch (err) {
         showToast('Autonomous start failed: ' + err.message, 'error');
         startAutonomousBtn.disabled = false;
-        if (startAutonomousBtnLabel) startAutonomousBtnLabel.textContent = 'Start 100% Autonomous Outreach';
+        if (startAutonomousBtnLabel) startAutonomousBtnLabel.textContent = 'Start campaign';
       }
     });
   }
@@ -1754,29 +2256,45 @@ document.addEventListener('DOMContentLoaded', () => {
       if (autoStatusText) autoStatusText.textContent = `Batch ${status.currentBatch}: Dispatched ${status.sentInCurrentBatch}/${status.batchSize} verified emails`;
       if (pauseAutonomousBtn) {
         pauseAutonomousBtn.classList.remove('hidden');
-        pauseAutonomousBtn.textContent = '⏸️ Pause';
+        pauseAutonomousBtn.textContent = '⏸ Pause';
       }
       if (skipBreakAutonomousBtn) skipBreakAutonomousBtn.classList.add('hidden');
       if (stopAutonomousBtn) stopAutonomousBtn.classList.remove('hidden');
       if (autoClockCard) autoClockCard.classList.add('hidden');
     } else if (isWaiting) {
+      const actualSent = status.sentInCurrentBatch ?? status.batchSize;
+      const isShortRetry = status.pauseMinutes <= 1 && actualSent < (status.batchSize || 60);
       if (startAutonomousBtn) startAutonomousBtn.disabled = true;
-      if (startAutonomousBtnLabel) startAutonomousBtnLabel.textContent = `☕ Cooldown Active (${status.pauseMinutes}m)`;
-      if (autoStatusText) autoStatusText.textContent = `Batch ${status.currentBatch} Complete (${status.batchSize} sent)! Resting ${status.pauseMinutes}m...`;
+      if (status.waitingForLeads) {
+        if (startAutonomousBtnLabel) startAutonomousBtnLabel.textContent = 'Finding verified leads…';
+        if (autoStatusText) autoStatusText.textContent = 'Sending resumes as soon as a verified lead is ready.';
+        if (autoClockBadge) autoClockBadge.textContent = 'Finding verified leads';
+      } else if (isShortRetry) {
+        if (startAutonomousBtnLabel) startAutonomousBtnLabel.textContent = `⚡ Refilling Queue...`;
+        if (autoStatusText) autoStatusText.textContent = `Batch ${status.currentBatch} ended early (${actualSent}/${status.batchSize} sent) — Refilling queue, retrying in 60s...`;
+        if (autoClockBadge) autoClockBadge.textContent = `⚡ REFILLING QUEUE — RETRY IN 60s`;
+      } else {
+        if (startAutonomousBtnLabel) startAutonomousBtnLabel.textContent = `☕ Cooldown Active (${status.pauseMinutes}m)`;
+        if (autoStatusText) autoStatusText.textContent = `Batch ${status.currentBatch} Complete (${actualSent}/${status.batchSize} sent)! Preparing next batch...`;
+        if (autoClockBadge) autoClockBadge.textContent = `🚀 PREPARING BATCH ${status.currentBatch + 1}`;
+      }
       if (pauseAutonomousBtn) {
         pauseAutonomousBtn.classList.remove('hidden');
-        pauseAutonomousBtn.textContent = '⏸️ Pause';
+        pauseAutonomousBtn.textContent = '⏸ Pause';
       }
       if (skipBreakAutonomousBtn) {
         skipBreakAutonomousBtn.classList.remove('hidden');
-        skipBreakAutonomousBtn.textContent = `⚡ Skip Break & Send ${status.batchSize || 60} Now`;
+        skipBreakAutonomousBtn.textContent = status.waitingForLeads ? 'Check queue now' : 'Skip break';
       }
       if (stopAutonomousBtn) stopAutonomousBtn.classList.remove('hidden');
       if (autoClockCard) autoClockCard.classList.remove('hidden');
 
       const mins = Math.max(0, Math.floor(status.secondsUntilNext / 60));
       const secs = Math.max(0, status.secondsUntilNext % 60);
-      if (status.secondsUntilNext <= 0) {
+      if (status.waitingForLeads) {
+        if (autoClockTimer) autoClockTimer.textContent = 'Searching';
+        if (autoClockSub) autoClockSub.textContent = 'Verified leads go straight into the send queue.';
+      } else if (status.secondsUntilNext <= 0) {
         if (autoClockTimer) autoClockTimer.textContent = '🚀 Preparing...';
         if (autoClockSub) {
           autoClockSub.textContent = `Batch cooldown finished! Autonomously fetching fresh HR leads & validating DNS... Batch ${status.currentBatch + 1 || ''} starting!`;
@@ -1784,25 +2302,28 @@ document.addEventListener('DOMContentLoaded', () => {
       } else {
         if (autoClockTimer) autoClockTimer.textContent = `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
         if (autoClockSub) {
-          autoClockSub.textContent = `Auto-checking Gmail for bounces via IMAP... Next batch of ${status.batchSize || 60} emails will dispatch automatically.`;
+          autoClockSub.textContent = isShortRetry
+            ? `Queue exhausted in last batch. Discovering fresh targets now... Next attempt in ${mins}m ${String(secs).padStart(2, '0')}s.`
+            : `Auto-checking Gmail for bounces via IMAP... Next batch of ${status.batchSize || 60} emails will dispatch automatically.`;
         }
       }
     } else if (isPaused) {
       if (startAutonomousBtn) startAutonomousBtn.disabled = false;
-      if (startAutonomousBtnLabel) startAutonomousBtnLabel.textContent = 'Start 100% Autonomous Outreach';
+      if (startAutonomousBtnLabel) startAutonomousBtnLabel.textContent = 'Start campaign';
       if (autoStatusText) autoStatusText.textContent = 'Engine Paused';
       if (pauseAutonomousBtn) pauseAutonomousBtn.classList.add('hidden');
       if (skipBreakAutonomousBtn) {
         skipBreakAutonomousBtn.classList.remove('hidden');
-        skipBreakAutonomousBtn.textContent = '▶️ Resume Outreach';
+        skipBreakAutonomousBtn.textContent = '▶️ Resume Outreach';
       }
       if (stopAutonomousBtn) stopAutonomousBtn.classList.remove('hidden');
       if (autoClockCard) autoClockCard.classList.add('hidden');
     } else if (isLimitReached) {
-      const limit = status.dailyLimit || 300;
+      const limit = status.dailyLimit ?? 0;
       if (startAutonomousBtn) startAutonomousBtn.disabled = true;
-      if (startAutonomousBtnLabel) startAutonomousBtnLabel.textContent = `🛑 Daily Safe Cap Reached (${status.sentToday || 0}/${limit})`;
-      if (autoStatusText) autoStatusText.textContent = `Daily Safe Limit Reached (${status.sentToday || 0}/${limit}) — Gmail Health Protected`;
+      const limitLabel = status.limitReason === 'gmail_sender_limit' ? 'Gmail limit · Waiting for available sender' : status.limitReason === 'rolling_quota' ? 'Rolling 24-hour limit reached' : 'Daily safe limit reached';
+      if (startAutonomousBtnLabel) startAutonomousBtnLabel.textContent = `${limitLabel} (${status.sentToday || 0}/${limit})`;
+      if (autoStatusText) autoStatusText.textContent = `${limitLabel} (${status.sentToday || 0}/${limit})`;
       if (pauseAutonomousBtn) pauseAutonomousBtn.classList.add('hidden');
       if (skipBreakAutonomousBtn) skipBreakAutonomousBtn.classList.add('hidden');
       if (stopAutonomousBtn) stopAutonomousBtn.classList.add('hidden');
@@ -1810,11 +2331,11 @@ document.addEventListener('DOMContentLoaded', () => {
     } else {
       // idle, completed, stopped
       if (startAutonomousBtn) startAutonomousBtn.disabled = false;
-      if (startAutonomousBtnLabel) startAutonomousBtnLabel.textContent = 'Start 100% Autonomous Outreach';
+      if (startAutonomousBtnLabel) startAutonomousBtnLabel.textContent = 'Start campaign';
       if (autoStatusText) {
         autoStatusText.textContent = status.status === 'completed'
-          ? 'Directory Outreaches Completed'
-          : (status.status === 'stopped' ? 'Engine Stopped' : 'Ready / Standing By');
+          ? 'Completed'
+          : (status.status === 'stopped' ? 'Stopped' : 'Idle');
       }
       if (pauseAutonomousBtn) pauseAutonomousBtn.classList.add('hidden');
       if (skipBreakAutonomousBtn) skipBreakAutonomousBtn.classList.add('hidden');
@@ -1823,9 +2344,9 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     // 2. Metrics & Dual Progress Bars
-    const limitIndia = status.dailyLimitIndia || 250;
-    const limitForeign = status.dailyLimitForeign || 150;
-    const limitTotal = status.dailyLimit || (limitIndia + limitForeign);
+    const limitIndia = status.dailyLimitIndia ?? 0;
+    const limitForeign = status.dailyLimitForeign ?? 0;
+    const limitTotal = status.dailyLimit ?? (limitIndia + limitForeign);
 
     const sentIndia = status.sentTodayIndia || 0;
     const sentForeign = status.sentTodayForeign || 0;
@@ -1835,7 +2356,7 @@ document.addEventListener('DOMContentLoaded', () => {
     if (autoMetricIndiaSent) autoMetricIndiaSent.textContent = sentIndia;
     if (autoIndiaSlash) autoIndiaSlash.textContent = `/ ${limitIndia} sent`;
     if (autoIndiaLimitBadge) autoIndiaLimitBadge.textContent = `Daily Goal: ${limitIndia}`;
-    const pctIndia = Math.min(100, Math.round((sentIndia / limitIndia) * 100));
+    const pctIndia = limitIndia ? Math.min(100, Math.round((sentIndia / limitIndia) * 100)) : 0;
     if (autoIndiaPct) autoIndiaPct.textContent = `${pctIndia}%`;
     if (autoIndiaProgressFill) autoIndiaProgressFill.style.width = `${pctIndia}%`;
     if (autoIndiaRemaining) autoIndiaRemaining.textContent = `${Math.max(0, limitIndia - sentIndia)} remaining`;
@@ -1844,7 +2365,7 @@ document.addEventListener('DOMContentLoaded', () => {
     if (autoMetricForeignSent) autoMetricForeignSent.textContent = sentForeign;
     if (autoForeignSlash) autoForeignSlash.textContent = `/ ${limitForeign} sent`;
     if (autoForeignLimitBadge) autoForeignLimitBadge.textContent = `Daily Goal: ${limitForeign}`;
-    const pctForeign = Math.min(100, Math.round((sentForeign / limitForeign) * 100));
+    const pctForeign = limitForeign ? Math.min(100, Math.round((sentForeign / limitForeign) * 100)) : 0;
     if (autoForeignPct) autoForeignPct.textContent = `${pctForeign}%`;
     if (autoForeignProgressFill) autoForeignProgressFill.style.width = `${pctForeign}%`;
     if (autoForeignRemaining) autoForeignRemaining.textContent = `${Math.max(0, limitForeign - sentForeign)} remaining`;
@@ -1856,7 +2377,7 @@ document.addEventListener('DOMContentLoaded', () => {
     const autoDailySlash = document.getElementById('autoDailySlash');
     if (autoDailySlash) autoDailySlash.textContent = `/ ${limitTotal}`;
     if (autoDailyProgressFill) {
-      const pct = Math.min(100, Math.round((sentTotal / limitTotal) * 100));
+      const pct = limitTotal ? Math.min(100, Math.round((sentTotal / limitTotal) * 100)) : 0;
       autoDailyProgressFill.style.width = `${pct}%`;
     }
 
@@ -1872,25 +2393,20 @@ document.addEventListener('DOMContentLoaded', () => {
       autoBatchProgressFill.style.width = `${batchPct}%`;
     }
     if (autoMetricBatchSub) {
-      autoMetricBatchSub.textContent = `Batch ${status.currentBatch || 0} · ~38 🇮🇳 / ~22 🌍`;
+      autoMetricBatchSub.textContent = status.currentBatch ? `Batch ${status.currentBatch}` : 'No active batch';
     }
     if (autoMetricLifetimeDelivered) autoMetricLifetimeDelivered.textContent = (status.lifetimeSent || 0).toLocaleString();
-    if (autoMetricLifetimeFiltered) autoMetricLifetimeFiltered.textContent = (status.lifetimeFiltered || 0).toLocaleString();
+    if (autoMetricLifetimeFiltered) autoMetricLifetimeFiltered.textContent = (status.bouncedAttempts || 0).toLocaleString();
 
-    // Update Multi-Sender Accounts Live Quotas
-    if (status.activeAccounts && Array.isArray(status.activeAccounts)) {
-      window.__activeSenderAccounts = status.activeAccounts.map(a => a.user).filter(Boolean);
-      const quotaIds = ['quotaVal-tiwari', 'quotaVal-creative', 'quotaVal-devil', 'quotaVal-ketan181'];
-      status.activeAccounts.forEach((acc, i) => {
-        if (quotaIds[i]) {
-          const el = document.getElementById(quotaIds[i]);
-          if (el) el.textContent = acc.sentToday || 0;
-        }
-      });
-      const autoSenderCountBadge = document.getElementById('autoSenderCountBadge');
-      if (autoSenderCountBadge) {
-        autoSenderCountBadge.textContent = `${status.activeAccounts.length}/${status.activeAccounts.length} Online`;
-      }
+    if (Array.isArray(status.senderAccounts)) renderSenders(status.senderAccounts, limitTotal);
+
+    // Alert popup when the new batch transition is reached
+    if (status.newBatchAlert && status.newBatchAlert.triggered && window.__lastAlertedBatch !== status.newBatchAlert.timestamp) {
+      window.__lastAlertedBatch = status.newBatchAlert.timestamp;
+      setTimeout(() => {
+        alert(status.newBatchAlert.message);
+      }, 100);
+      showToast('Engine Auto-Paused: Ready for Monday morning!', 'warning');
     }
 
     // 3. Stream Live Terminal Logs
@@ -1970,6 +2486,27 @@ document.addEventListener('DOMContentLoaded', () => {
   let activeModalEmail = '';
   let activeExpandedCardId = null;
   let currentOpenItem = null;
+  const inboxPageSize = 30;
+  let inboxVisibleLimit = inboxPageSize;
+  let inboxRequestVersion = 0;
+  const inboxLoadMore = document.getElementById('inboxLoadMore');
+  const inboxSyncNotice = document.getElementById('inboxSyncNotice');
+
+  function inboxItemKey(item) {
+    return JSON.stringify([receivedInbox(item).toLowerCase(), item.id || item.messageId || [item.senderEmail, item.subject, item.date]]);
+  }
+
+  function inboxSyncMessage(message) {
+    inboxSyncNotice.textContent = message;
+    inboxSyncNotice.hidden = !message;
+  }
+
+  function mailboxSyncResult(data) {
+    if (!data.sync || data.sync.completed === data.sync.attempted) return '';
+    const failed = Object.values(data.stats?.accounts || {}).filter(account => account.error).map(account => account.user);
+    return `Synced ${data.sync.completed} of ${data.sync.attempted} mailboxes. Saved messages are available.` +
+      (failed.length ? ` Could not sync ${failed.join(', ')}.` : '');
+  }
 
   // DOM Elements for Live Large Scrollable Reader Pane
   const inboxActiveReaderPane = document.getElementById('inboxActiveReaderPane');
@@ -1982,6 +2519,7 @@ document.addEventListener('DOMContentLoaded', () => {
   const readerSubject = document.getElementById('readerSubject');
   const readerBodyContainer = document.getElementById('readerBodyContainer');
   const readerBodyText = document.getElementById('readerBodyText');
+  const readerBodyHtml = document.getElementById('readerBodyHtml');
   const readerReplyGmailBtn = document.getElementById('readerReplyGmailBtn');
   const readerCopyEmailBtn = document.getElementById('readerCopyEmailBtn');
   const readerCopySubjectBtn = document.getElementById('readerCopySubjectBtn');
@@ -2018,7 +2556,7 @@ document.addEventListener('DOMContentLoaded', () => {
   function getAccountBadgeHtml(account) {
     const acc = (account || '').toLowerCase();
     let cls = 'acc-tiwari';
-    let label = (account || '').split('@')[0] || 'Sender 1';
+    const label = (account || '').split('@')[0] || 'Unknown mailbox';
     if (acc.includes('2') || acc.includes('creative')) {
       cls = 'acc-creative';
     } else if (acc.includes('3') || acc.includes('devil')) {
@@ -2026,7 +2564,7 @@ document.addEventListener('DOMContentLoaded', () => {
     } else if (acc.includes('4') || acc.includes('181')) {
       cls = 'acc-ketan181';
     }
-    return `<span class="badge-account-pill ${cls}">📬 ${escapeHtml(label)}</span>`;
+    return `<span class="badge-account-pill ${cls}">${escapeHtml(label)}</span>`;
   }
 
   function formatSyncTime(sec) {
@@ -2061,17 +2599,18 @@ document.addEventListener('DOMContentLoaded', () => {
       }
     }
     if (toggleAutoSyncBtnText) {
-      toggleAutoSyncBtnText.textContent = isAutoSyncActive ? '⏸️ Pause Auto-Sync' : '▶ Resume Auto-Sync';
+      toggleAutoSyncBtnText.textContent = isAutoSyncActive ? '⏸ Pause Auto-Sync' : '▶ Resume Auto-Sync';
     }
   }
 
   async function triggerInboxSync(isAuto = false) {
     if (isSyncingInProgress) return;
     isSyncingInProgress = true;
+    inboxRequestVersion++;
     updateAutoSyncUI();
 
     if (syncInboxBtn) syncInboxBtn.disabled = true;
-    if (syncInboxBtnText) syncInboxBtnText.textContent = '⏳ Scanning All 3 Inboxes...';
+    if (syncInboxBtnText) syncInboxBtnText.textContent = 'Syncing mailboxes…';
 
     try {
       const res = await fetch(`${API_BASE}/api/inbox/sync`, {
@@ -2080,25 +2619,26 @@ document.addEventListener('DOMContentLoaded', () => {
         body: JSON.stringify({ maxMessages: 150 })
       });
       const json = await res.json();
-      if (json.success && json.data) {
+      if (res.ok && json.success && json.data) {
         currentInboxResponses = json.data;
         renderInboxView(json.data);
-        autoSyncRemainingSeconds = 300; // Reset 5-minute countdown
+        const partial = mailboxSyncResult(json.data);
+        inboxSyncMessage(partial);
         if (!isAuto) {
-          showToast(json.message, 'success');
-        } else {
-          console.log('[AUTO-SYNC 5-MIN]', json.message);
+          showToast(partial || json.message, partial ? 'warning' : 'success');
         }
       } else {
-        if (!isAuto) showToast(json.error || 'Failed to sync inboxes.', 'danger');
+        throw new Error(json.error || 'Failed to sync mailboxes.');
       }
     } catch (err) {
       console.warn('Error syncing inboxes:', err.message);
+      inboxSyncMessage(err.message || 'Could not sync mailboxes.');
       if (!isAuto) showToast('Error syncing inboxes: ' + err.message, 'danger');
     } finally {
+      autoSyncRemainingSeconds = 300;
       isSyncingInProgress = false;
       if (syncInboxBtn) syncInboxBtn.disabled = false;
-      if (syncInboxBtnText) syncInboxBtnText.textContent = '🔄 Sync All 3 Now';
+      if (syncInboxBtnText) syncInboxBtnText.textContent = 'Sync mailboxes';
       updateAutoSyncUI();
     }
   }
@@ -2133,43 +2673,344 @@ document.addEventListener('DOMContentLoaded', () => {
   }
 
   async function loadInboxResponses() {
+    if (isSyncingInProgress) return;
+    const version = ++inboxRequestVersion;
     try {
       const res = await fetch(`${API_BASE}/api/inbox/responses`);
       const data = await res.json();
+      if (version !== inboxRequestVersion) return;
+      if (!res.ok || !data.stats || !Array.isArray(data.genuine) || !Array.isArray(data.automated)) {
+        throw new Error('Could not load saved messages. Try syncing mailboxes.');
+      }
       currentInboxResponses = data;
       renderInboxView(data);
+      inboxSyncMessage(mailboxSyncResult(data));
     } catch (e) {
+      if (version !== inboxRequestVersion) return;
+      inboxSyncMessage(e.message || 'Could not load saved messages.');
+      if (!currentInboxResponses.stats) renderResponseCards();
       console.warn('Failed to load inbox responses:', e.message);
     }
   }
 
+  // =====================================================
+  // 🚨 VIP COMPANY ALERT SYSTEM — Superset, Capgemini, etc.
+  // =====================================================
+  const VIP_COMPANIES = [
+    'superset', 'capgemini', 'google', 'microsoft', 'amazon', 'meta', 'apple',
+    'netflix', 'uber', 'stripe', 'atlassian', 'salesforce', 'adobe', 'oracle',
+    'infosys', 'wipro', 'tcs', 'accenture', 'deloitte', 'mckinsey', 'ibm'
+  ];
+
+  // Track which VIP emails already alerted (persisted in localStorage)
+  let vipAlertedIds = readStoredIds('vipAlertedIds');
+
+  function saveVipAlerted() {
+    rememberIds('vipAlertedIds', vipAlertedIds);
+  }
+
+  const vipDialog = document.getElementById('vipAlertDialog');
+  const vipGmailLink = document.getElementById('vipAlertGmail');
+  const vipQueue = new Map();
+  let activeVipReply = null;
+  const popupEpochs = new Map();
+  const maxPopupAge = 24 * 60 * 60 * 1000;
+
+  function popupCutoff(feed) {
+    const storageKey = 'inboxPopupStart:' + feed;
+    const now = Date.now();
+    let firstSnapshot = popupEpochs.get(feed);
+    if (!firstSnapshot) {
+      try {
+        firstSnapshot = Number(localStorage.getItem(storageKey));
+      } catch {}
+      if (!Number.isFinite(firstSnapshot) || firstSnapshot <= 0 || firstSnapshot > now) {
+        popupEpochs.set(feed, now);
+        try {
+          localStorage.setItem(storageKey, String(now));
+        } catch {}
+        // Start from this snapshot without replaying the cached inbox.
+        return null;
+      }
+      popupEpochs.set(feed, firstSnapshot);
+    }
+    return Math.max(firstSnapshot, now - maxPopupAge);
+  }
+
+  function recentPopupMail(reply, cutoff) {
+    const value = Object.hasOwn(reply, 'messageDate') ? reply.messageDate : reply.date;
+    const timestamp = typeof value === 'string' ? Date.parse(value) : NaN;
+    return cutoff !== null && timestamp >= cutoff && timestamp <= Date.now();
+  }
+
+  function vipCompany(reply) {
+    const fields = [reply.company, reply.from, reply.senderEmail, reply.subject].join(' ').toLowerCase();
+    return VIP_COMPANIES.find(company => new RegExp('\\b' + company + '\\b').test(fields));
+  }
+
+  function receivedInbox(reply) {
+    const account = typeof reply.recipientAccount === 'string' ? reply.recipientAccount.trim() : '';
+    return /^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/.test(account) ? account : '';
+  }
+
+  function vipGmailUrl(reply, account) {
+    if (!account) return '';
+    const id = String(reply.messageId || reply.id || '').trim().replace(/^<|>$/g, '');
+    const messageId = /^[^\s<>@]+@[^\s<>@]+$/.test(id) ? id : '';
+    const sender = String(reply.senderEmail || '').trim();
+    const subject = String(reply.subject || '').replace(/["\r\n]/g, ' ').trim();
+    const search = messageId ? 'rfc822msgid:' + messageId
+      : [sender && 'from:' + sender, subject && 'subject:"' + subject + '"'].filter(Boolean).join(' ');
+    if (!search) return '';
+    const gmail = new URL('https://mail.google.com/mail/');
+    gmail.searchParams.set('authuser', account);
+    gmail.hash = 'search/' + encodeURIComponent(search);
+    return gmail.href;
+  }
+
+  function showNextVipAlert() {
+    if (vipDialog.open) return;
+    const cutoff = Math.max(popupEpochs.get('vip'), Date.now() - maxPopupAge);
+    for (const [key, { reply }] of vipQueue) {
+      if (!recentPopupMail(reply, cutoff)) vipQueue.delete(key);
+    }
+    if (!vipQueue.size) return;
+    const [key, { reply, company }] = vipQueue.entries().next().value;
+    vipQueue.delete(key);
+    activeVipReply = reply;
+    vipAlertedIds.add(key);
+    saveVipAlerted();
+
+    const account = receivedInbox(reply);
+    const accountLabel = account || 'Receiving inbox unavailable';
+    const subject = reply.subject || '(No subject)';
+    const sender = reply.senderEmail || reply.senderName || 'Sender unavailable';
+    const snippet = String(reply.bodySnippet || reply.snippet || reply.bodyText || '').trim().slice(0, 240);
+    document.getElementById('vipAlertCompany').textContent = company + ' inbox update';
+    document.getElementById('vipAlertSubject').textContent = subject;
+    document.getElementById('vipAlertAccount').textContent = accountLabel;
+    document.getElementById('vipAlertSender').textContent = sender;
+    const preview = document.getElementById('vipAlertSnippet');
+    preview.hidden = !snippet;
+    preview.textContent = snippet;
+    const gmail = vipGmailUrl(reply, account);
+    vipGmailLink.hidden = !gmail;
+    if (gmail) vipGmailLink.href = gmail;
+    else vipGmailLink.removeAttribute('href');
+    vipDialog.showModal();
+
+    try {
+      const ctx = new (window.AudioContext || window.webkitAudioContext)();
+      for (let i = 0; i < 3; i++) {
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.frequency.value = 880;
+        const start = ctx.currentTime + i * 0.35;
+        gain.gain.setValueAtTime(0.4, start);
+        gain.gain.exponentialRampToValueAtTime(0.001, start + 0.3);
+        osc.start(start);
+        osc.stop(start + 0.3);
+      }
+      setTimeout(() => ctx.close().catch(() => {}), 1100);
+    } catch {}
+
+    if ('Notification' in window && Notification.permission === 'granted') {
+      new Notification(company.toUpperCase() + ' inbox update', {
+        body: `${subject}\nReceived in: ${accountLabel}\nFrom: ${sender}`
+      });
+    }
+  }
+
+  document.getElementById('vipAlertDismiss').addEventListener('click', () => vipDialog.close());
+  vipDialog.addEventListener('close', () => {
+    activeVipReply = null;
+    showNextVipAlert();
+  });
+  document.getElementById('vipAlertInbox').addEventListener('click', () => {
+    const reply = activeVipReply;
+    if (!reply) return;
+    vipDialog.close();
+    currentActiveAccountFilter = receivedInbox(reply) || 'all';
+    currentActiveInboxTab = 'genuine';
+    switchToMode('inbox');
+    openEmailInReaderPane(reply);
+  });
+
+  function checkVipAlerts(data) {
+    const cutoff = popupCutoff('vip');
+    if (cutoff === null) return;
+    for (const reply of data.genuine || []) {
+      if (!recentPopupMail(reply, cutoff)) continue;
+      const company = vipCompany(reply);
+      if (!company) continue;
+      const legacyKey = reply.messageId || (reply.from + '_' + reply.subject);
+      const key = (reply.id || legacyKey) + '@' + receivedInbox(reply);
+      if (!vipAlertedIds.has(key) && !vipAlertedIds.has(legacyKey)) {
+        vipQueue.set(key, { reply, company });
+      }
+    }
+    showNextVipAlert();
+  }
+
+  // =====================================================
+  // 🌟 TATA TRUST SPECIAL VIP WATCHER & POPUP ENGINE
+  // =====================================================
+  let tataAlertedIds = readStoredIds('tataAlertedIds');
+
+  function saveTataAlerted() {
+    rememberIds('tataAlertedIds', tataAlertedIds);
+  }
+
+  async function checkTataTrustStatus() {
+    try {
+      const res = await fetch(`${API_BASE}/api/tata-trust/status`);
+      const data = await res.json();
+      if (!res.ok || !Array.isArray(data.allReplies)) return;
+      const cutoff = popupCutoff('tata');
+
+      // Update nav badge
+      const badge = document.getElementById('navTataTrustBadge');
+      if (badge) {
+        if (data.unreadCount > 0) {
+          badge.textContent = String(data.unreadCount);
+          badge.className = 'mode-tab-pill';
+        } else {
+          badge.textContent = `${(data.allReplies || []).length} Stored`;
+          badge.className = 'mode-tab-pill nav-hidden-count';
+        }
+      }
+
+      // Check if new unacknowledged reply exists
+      if (data.hasNewReply && data.latestReply && recentPopupMail(data.latestReply, cutoff)) {
+        const reply = data.latestReply;
+        const uid = reply.id || (reply.senderEmail + '_' + reply.subject);
+        if (!tataAlertedIds.has(uid)) {
+          tataAlertedIds.add(uid);
+          saveTataAlerted();
+          showTataTrustPopup(reply, (data.allReplies || []).length);
+        }
+      }
+    } catch (e) {}
+  }
+
+  function showTataTrustPopup(reply, totalCount = 1) {
+    const modal = document.getElementById('tataTrustModal');
+    if (!modal) return;
+
+    // Populate fields
+    const senderEl = document.getElementById('tataModalSender');
+    const dateEl = document.getElementById('tataModalDate');
+    const subjectEl = document.getElementById('tataModalSubject');
+    const accountEl = document.getElementById('tataModalAccount');
+    const snippetEl = document.getElementById('tataModalSnippet');
+    const totalBadge = document.getElementById('tataModalTotalBadge');
+    const openGmailBtn = document.getElementById('tataOpenGmailBtn');
+
+    if (senderEl) senderEl.textContent = `${reply.senderName || 'Tata Trust'} <${reply.senderEmail || ''}>`;
+    if (dateEl) dateEl.textContent = reply.date || new Date().toLocaleString();
+    if (subjectEl) subjectEl.textContent = reply.subject || '(No Subject)';
+    const account = receivedInbox(reply);
+    if (accountEl) accountEl.textContent = account || 'Receiving inbox unavailable';
+    if (snippetEl) snippetEl.textContent = reply.bodySnippet || reply.bodyText || 'No text snippet available.';
+    if (totalBadge) totalBadge.textContent = `${totalCount} Stored Repl${totalCount === 1 ? 'y' : 'ies'}`;
+    if (openGmailBtn) {
+      const gmail = vipGmailUrl(reply, account);
+      openGmailBtn.style.display = gmail ? 'inline-flex' : 'none';
+      if (gmail) openGmailBtn.href = gmail;
+      else openGmailBtn.removeAttribute('href');
+    }
+
+    // Play loud audio alert
+    try {
+      const ctx = new (window.AudioContext || window.webkitAudioContext)();
+      [523.25, 659.25, 783.99, 1046.50].forEach((freq, i) => {
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.type = 'triangle';
+        osc.frequency.value = freq;
+        gain.gain.setValueAtTime(0.4, ctx.currentTime + i * 0.2);
+        gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + i * 0.2 + 0.35);
+        osc.start(ctx.currentTime + i * 0.2);
+        osc.stop(ctx.currentTime + i * 0.2 + 0.35);
+      });
+    } catch (e) {}
+
+    // Browser notification
+    if ('Notification' in window && Notification.permission === 'granted') {
+      new Notification(`🚨 TATA TRUST SE REPLY AAYA!`, {
+        body: `Subject: ${reply.subject}\nFrom: ${reply.senderName || 'Tata Trust'}\nReceived in: ${account || 'Receiving inbox unavailable'}`,
+        icon: '/favicon.ico'
+      });
+    }
+
+    modal.classList.remove('hidden');
+  }
+
+  // Event listeners for Tata Trust modal
+  document.getElementById('closeTataTrustModalBtn')?.addEventListener('click', () => {
+    document.getElementById('tataTrustModal')?.classList.add('hidden');
+  });
+
+  document.getElementById('tataAckBtn')?.addEventListener('click', async () => {
+    try {
+      await fetch(`${API_BASE}/api/tata-trust/ack`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id: 'all' })
+      });
+    } catch(e) {}
+    document.getElementById('tataTrustModal')?.classList.add('hidden');
+    checkTataTrustStatus();
+  });
+
+  document.getElementById('modeTataTrustBtn')?.addEventListener('click', async () => {
+    try {
+      const res = await fetch(`${API_BASE}/api/tata-trust/status`);
+      const data = await res.json();
+      if (!res.ok) throw new Error('Unable to load Tata Trust replies');
+      if (data.latestReply) {
+        showTataTrustPopup(data.latestReply, (data.allReplies || []).length);
+      } else {
+        showToast('No Tata Trust replies yet.', 'info');
+      }
+    } catch(e) {
+      showToast('Could not load Tata Trust replies.', 'error');
+    }
+  });
+
+  // Start polling Tata Trust status every 10 seconds
+  setInterval(checkTataTrustStatus, 10000);
+  setTimeout(checkTataTrustStatus, 2000);
+  // =====================================================
+
   function renderInboxView(data) {
     if (!data || !data.stats) return;
+    // 🚨 VIP Check on every sync
+    checkVipAlerts(data);
+
 
     // 1. Update Counter Badges on Account Switcher Pills
     const accStats = (data.stats && data.stats.accounts) ? data.stats.accounts : {};
-    const accKeys = Object.keys(accStats);
+    const accKeys = [...new Set([...senderRows.filter(account => account.active).map(account => account.user), ...Object.keys(accStats)])];
+    const activeAccountCount = accKeys.length;
 
     const pillCountAll = document.getElementById('pillCountAll');
     const totalAll = (data.genuine ? data.genuine.length : 0) + (data.automated ? data.automated.length : 0);
     if (pillCountAll) pillCountAll.textContent = totalAll;
+    const allAccountsLabel = document.querySelector('#inboxAccountPills [data-account="all"] .pill-text');
+    if (allAccountsLabel) allAccountsLabel.textContent = 'All mailboxes';
 
-    // Dynamically update the 4 account pill buttons with accurate data-account, label, and total counts
-    const pillIds = ['pillCountAcc1', 'pillCountAcc2', 'pillCountAcc3', 'pillCountAcc4'];
-    const pillBtns = document.querySelectorAll('#inboxAccountPills .account-pill-btn:not([data-account="all"])');
-    pillBtns.forEach((btn, idx) => {
-      const email = accKeys[idx];
-      if (email && accStats[email]) {
-        btn.setAttribute('data-account', email);
-        const labelEl = btn.querySelector('.pill-text');
-        if (labelEl) {
-          labelEl.textContent = accStats[email].label || email.split('@')[0];
-        }
-        btn.title = email;
-        const cntEl = document.getElementById(pillIds[idx]) || btn.querySelector('.pill-counter');
-        if (cntEl) cntEl.textContent = accStats[email].totalCount || 0;
-      }
-    });
+    const mailboxPills = document.getElementById('inboxAccountPills');
+    mailboxPills.querySelectorAll('[data-account]:not([data-account="all"])').forEach(button => button.remove());
+    for (const email of accKeys) {
+      mailboxPills.append(mailboxButton(email, accStats[email]?.label || email.split('@')[0],
+        accStats[email]?.totalCount || 0, currentActiveAccountFilter === email));
+    }
+    mailboxPills.querySelector('[data-account="all"]').classList.toggle('active', currentActiveAccountFilter === 'all');
 
     // 2. Filter displayed lists based on selected sender account
     let dispGenuine = data.genuine || [];
@@ -2178,11 +3019,11 @@ document.addEventListener('DOMContentLoaded', () => {
       const filterLower = currentActiveAccountFilter.toLowerCase();
       dispGenuine = dispGenuine.filter(x => {
         const acc = (x.recipientAccount || '').toLowerCase();
-        return acc === filterLower || acc.includes(filterLower);
+        return acc === filterLower;
       });
       dispAutomated = dispAutomated.filter(x => {
         const acc = (x.recipientAccount || '').toLowerCase();
-        return acc === filterLower || acc.includes(filterLower);
+        return acc === filterLower;
       });
     }
 
@@ -2201,20 +3042,20 @@ document.addEventListener('DOMContentLoaded', () => {
 
     if (navGenuineBadge) {
       const totalGenAll = data.stats.genuineCount || 0;
-      navGenuineBadge.textContent = totalGenAll > 0 ? `🎯 ${totalGenAll} Leads` : '📬 Inbox';
-      navGenuineBadge.className = totalGenAll > 0 ? 'mode-tab-pill tab-pill-highlight' : 'mode-tab-pill';
+      navGenuineBadge.textContent = totalGenAll > 0 ? String(totalGenAll) : '';
+      navGenuineBadge.hidden = totalGenAll === 0;
     }
 
     if (autoAlertTitle) {
       const totalGenAll = data.stats.genuineCount || 0;
-      autoAlertTitle.textContent = totalGenAll > 0 ? `🎯 ${totalGenAll} Genuine Recruiter Responses Detected!` : 'Inbox Clean & Monitored';
+      autoAlertTitle.textContent = totalGenAll > 0 ? `${totalGenAll} recruiter replies` : 'No recruiter replies yet';
     }
     if (autoAlertSub) {
       if (data.genuine && data.genuine.length > 0) {
         const topCompanies = Array.from(new Set(data.genuine.map(g => g.company).filter(Boolean))).slice(0, 4);
-        autoAlertSub.textContent = `Active replies received from ${topCompanies.join(', ')} & more across 4 inboxes.`;
+        autoAlertSub.textContent = `Active replies received from ${topCompanies.join(', ')} & more across ${activeAccountCount} inboxes.`;
       } else {
-        autoAlertSub.textContent = 'All delivery failures and newsletter noise are automatically filtered.';
+        autoAlertSub.textContent = 'Check Inbox Radar for synced messages.';
       }
     }
 
@@ -2227,6 +3068,33 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     renderResponseCards();
+  }
+
+  function getSenderInitials(company, senderName) {
+    const raw = (company || senderName || 'HR').trim();
+    const clean = raw.replace(/[^\w\s]/g, '').trim();
+    const words = clean.split(/\s+/).filter(Boolean);
+    if (words.length >= 2) {
+      return (words[0][0] + words[1][0]).toUpperCase();
+    }
+    return (clean.slice(0, 2) || 'HR').toUpperCase();
+  }
+
+  function getSenderAvatarColor(str) {
+    const colors = [
+      'avatar-blue',
+      'avatar-indigo',
+      'avatar-purple',
+      'avatar-emerald',
+      'avatar-amber',
+      'avatar-rose',
+      'avatar-cyan'
+    ];
+    let hash = 0;
+    for (let i = 0; i < (str || '').length; i++) {
+      hash = str.charCodeAt(i) + ((hash << 5) - hash);
+    }
+    return colors[Math.abs(hash) % colors.length];
   }
 
   function renderResponseCards() {
@@ -2250,7 +3118,7 @@ document.addEventListener('DOMContentLoaded', () => {
       if (currentActiveAccountFilter === 'all') return true;
       const acc = (item.recipientAccount || '').toLowerCase();
       const target = currentActiveAccountFilter.toLowerCase();
-      return acc === target || acc.includes(target);
+      return acc === target;
     };
 
     const filterSearch = (item) => {
@@ -2273,15 +3141,17 @@ document.addEventListener('DOMContentLoaded', () => {
 
     // Update list summary text
     if (inboxListSummary) {
-      const accText = currentActiveAccountFilter === 'all' ? 'across all 4 inboxes' : `for ${currentActiveAccountFilter}`;
-      const tabText = currentActiveInboxTab === 'all' ? 'all' : (currentActiveInboxTab === 'genuine' ? 'genuine HR' : 'automated');
-      inboxListSummary.textContent = `Showing ${items.length} ${tabText} email${items.length === 1 ? '' : 's'} ${accText}`;
+      const activeAccountCount = Object.keys(currentInboxResponses.stats?.accounts || {}).length;
+      const accText = currentActiveAccountFilter === 'all' ? `across ${activeAccountCount} inboxes` : `for ${currentActiveAccountFilter}`;
+      const count = Math.min(inboxVisibleLimit, items.length);
+      inboxListSummary.textContent = `${count === items.length ? count : count + ' of ' + items.length} message${items.length === 1 ? '' : 's'} ${accText}`;
     }
 
     if (!responsesList) return;
+    inboxLoadMore.hidden = items.length <= inboxVisibleLimit;
 
     if (items.length === 0) {
-      let emptyMsg = 'No emails found matching your filter.';
+      let emptyMsg = currentInboxResponses.stats ? 'No messages match these filters.' : 'Saved messages could not be loaded.';
       let switchBtn = '';
       if (currentActiveInboxTab === 'genuine') {
         const autoCount = rawAutomated.filter(filterAccount).length;
@@ -2290,51 +3160,66 @@ document.addEventListener('DOMContentLoaded', () => {
           switchBtn = `<button type="button" class="btn-tiny btn-accent btn-switch-auto" style="margin-top: 10px; cursor: pointer;">🤖 View ${autoCount} Auto-Replies ➔</button>`;
         }
       }
+      if (query || currentActiveAccountFilter !== 'all') {
+        switchBtn += `<button type="button" class="btn-tiny btn-subtle btn-reset-filters" style="margin-top: 10px; margin-left: 8px; cursor: pointer;">✕ Reset All Filters</button>`;
+      }
       responsesList.innerHTML = `
-        <div class="inbox-empty-state" style="padding: 36px 20px; text-align: center; background: rgba(15, 23, 42, 0.4); border-radius: 8px; border: 1px dashed rgba(255, 255, 255, 0.1);">
-          <div style="font-size: 32px; margin-bottom: 10px;">📬</div>
-          <p style="color: #cbd5e1; font-size: 14px;">${emptyMsg}</p>
-          ${switchBtn}
+        <div class="inbox-empty-state">
+          <div class="empty-icon">📬</div>
+          <p class="empty-text">${emptyMsg}</p>
+          <div class="empty-actions">${switchBtn}</div>
         </div>
       `;
       const btn = responsesList.querySelector('.btn-switch-auto');
       if (btn) btn.addEventListener('click', () => switchInboxTab('automated'));
+      const resetBtn = responsesList.querySelector('.btn-reset-filters');
+      if (resetBtn) {
+        resetBtn.addEventListener('click', () => {
+          if (inboxSearchInput) {
+            inboxSearchInput.value = '';
+            if (inboxSearchClearBtn) inboxSearchClearBtn.style.display = 'none';
+          }
+          currentActiveAccountFilter = 'all';
+          switchInboxTab('all');
+        });
+      }
       return;
     }
 
-    // Render full-width response cards
-    responsesList.innerHTML = items.map(item => {
+    // Render modern high-density response cards
+    responsesList.innerHTML = items.slice(0, inboxVisibleLimit).map(item => {
       const isGen = item.isGenuine;
-      const isSelected = activeExpandedCardId && activeExpandedCardId === item.id;
+      const isSelected = activeExpandedCardId === inboxItemKey(item);
       let cardCls = isGen ? 'genuine-card' : 'automated-card';
       if (isSelected) cardCls += ' selected-reading-card';
 
       let tagClass = isGen ? (item.tagType === 'warning' ? 'warning' : 'success') : 'info';
-      let badgeCategoryHtml = isGen 
-        ? `<span class="badge-tag-pill success">🎯 Genuine HR</span>`
-        : `<span class="badge-tag-pill info">🤖 Auto-Reply</span>`;
+      const cleanTag = (item.classification || item.tag || (isGen ? 'Recruiter inquiry' : 'Auto-reply'))
+        .replace(/^[\s\u{1F300}-\u{1F9FF}\u{2600}-\u{26FF}\u{2700}-\u{27BF}]+/gu, '')
+        .trim();
+      const isUrgent = item.actionPriority && (item.actionPriority.includes('HIGH') || item.actionPriority.toLowerCase().includes('high'));
+
+      const initials = getSenderInitials(item.company, item.senderName);
+      const colorCls = getSenderAvatarColor(item.company || item.senderName || 'HR');
 
       return `
-        <div class="response-card ${cardCls}" data-id="${escapeHtml(item.id)}" title="Click to open & read complete email in the reader box above">
-          <div class="response-card-top">
-            <div class="response-card-badges">
-              ${getAccountBadgeHtml(item.recipientAccount)}
-              ${badgeCategoryHtml}
-              <span class="badge-tag-pill ${tagClass}">${escapeHtml(item.tag || 'Reply')}</span>
-              ${(item.actionPriority && item.actionPriority.includes('HIGH')) ? '<span class="badge-priority-pill">HIGH</span>' : ''}
-              ${isSelected ? '<span class="badge-expanded-reading" style="font-size: 10px; background: rgba(56, 189, 248, 0.2); color: #38bdf8; border: 1px solid rgba(56, 189, 248, 0.4); padding: 2px 7px; border-radius: 4px; font-weight: 700;">📖 READING NOW</span>' : ''}
+        <div class="response-card ${cardCls}" role="button" tabindex="0" aria-pressed="${isSelected}" data-id="${escapeHtml(inboxItemKey(item))}">
+          <div class="response-card-main-row">
+            <div class="response-avatar ${colorCls}">${escapeHtml(initials)}</div>
+            <div class="response-card-content">
+              <div class="response-card-header-line">
+                <span class="response-card-company">${escapeHtml(item.company || 'Hiring Team')}</span>
+                <span class="response-card-date">${escapeHtml(item.dateFormatted || item.date)}</span>
+              </div>
+              <div class="response-card-sender-line">${escapeHtml(item.senderName || 'Recruiter')} &lt;${escapeHtml(item.senderEmail || '')}&gt;</div>
+              <div class="response-card-subject">${escapeHtml(item.subject || 'Application')}</div>
+              <div class="response-card-snippet">${escapeHtml(item.bodySnippet || '')}</div>
+              <div class="response-card-badges-row">
+                ${getAccountBadgeHtml(item.recipientAccount)}
+                <span class="badge-tag-pill ${tagClass}">${escapeHtml(cleanTag)}</span>
+                ${isUrgent ? '<span class="badge-priority-pill">Urgent</span>' : ''}
+              </div>
             </div>
-            <div class="response-card-date">${escapeHtml(item.dateFormatted || item.date)}</div>
-          </div>
-          <div class="response-card-company-row">
-            <span class="response-card-company">${escapeHtml(item.company || 'Company')}</span>
-            <span class="response-card-sender">• ${escapeHtml(item.senderName || 'Recruiter')} &lt;${escapeHtml(item.senderEmail || '')}&gt;</span>
-          </div>
-          <div class="response-card-subject"><strong>Subject:</strong> ${escapeHtml(item.subject || 'Application')}</div>
-          <div class="response-card-snippet">${escapeHtml(item.bodySnippet || '')}</div>
-          <div class="response-card-actions">
-            <button type="button" class="btn-tiny btn-subtle btn-trigger-reader" data-id="${escapeHtml(item.id)}" onclick="event.stopPropagation()">📖 Read Complete Email ▾</button>
-            <a href="${escapeHtml(item.gmailSearchUrl || '#')}" target="_blank" class="btn-open-gmail" onclick="event.stopPropagation()">📨 Reply in Gmail ↗</a>
           </div>
         </div>
       `;
@@ -2345,7 +3230,10 @@ document.addEventListener('DOMContentLoaded', () => {
   function openEmailInReaderPane(item) {
     if (!item) return;
     currentOpenItem = item;
-    activeExpandedCardId = item.id;
+    activeExpandedCardId = inboxItemKey(item);
+
+    const readerPlaceholder = document.getElementById('inboxReaderPlaceholder');
+    if (readerPlaceholder) readerPlaceholder.classList.add('hidden');
 
     if (inboxActiveReaderPane) {
       if (readerAccountBadge) {
@@ -2353,42 +3241,129 @@ document.addEventListener('DOMContentLoaded', () => {
       }
       if (readerCategoryPill) {
         const isGen = item.category === 'genuine' || item.isGenuine;
-        readerCategoryPill.textContent = isGen ? '🎯 Genuine HR' : '🤖 Auto-Reply';
+        readerCategoryPill.textContent = isGen ? 'Genuine inquiry' : 'Automated reply';
         readerCategoryPill.className = `reader-category-pill ${isGen ? 'pill-gen' : 'pill-auto'}`;
       }
       if (readerPriorityPill) {
-        if (item.actionPriority && item.actionPriority.includes('HIGH')) {
+        if (item.actionPriority && (item.actionPriority.includes('HIGH') || item.actionPriority.toLowerCase().includes('high'))) {
           readerPriorityPill.classList.remove('hidden');
-          readerPriorityPill.textContent = item.actionPriority;
+          readerPriorityPill.textContent = 'Urgent';
         } else {
           readerPriorityPill.classList.add('hidden');
         }
       }
+
+      const readerClassificationTag = document.getElementById('readerClassificationTag');
+      if (readerClassificationTag) {
+        const cleanTag = (item.classification || item.tag || 'Recruiter response')
+          .replace(/^[\s\u{1F300}-\u{1F9FF}\u{2600}-\u{26FF}\u{2700}-\u{27BF}]+/gu, '')
+          .trim();
+        readerClassificationTag.textContent = cleanTag;
+        readerClassificationTag.className = `badge-tag-pill ${item.tagType || 'info'}`;
+      }
+
+      const readerRecipient = document.getElementById('readerRecipient');
+      if (readerRecipient) {
+        readerRecipient.textContent = `Received in: ${receivedInbox(item) || 'Inbox unavailable'}`;
+      }
+
       if (readerDate) readerDate.textContent = item.dateFormatted || item.date;
       if (readerCompany) readerCompany.textContent = item.company || 'Hiring Team';
       if (readerSender) readerSender.textContent = `• ${item.senderName || 'Recruiter'} <${item.senderEmail || ''}>`;
       if (readerSubject) readerSubject.textContent = item.subject || 'Application';
-      if (readerBodyText) readerBodyText.textContent = item.bodySnippet || 'No message content available.';
-      if (readerReplyGmailBtn) readerReplyGmailBtn.href = item.gmailSearchUrl || '#';
+
+      // Full message body text
+      const fullText = item.bodyText || item.bodySnippet || 'No message content available.';
+      if (readerBodyText) readerBodyText.textContent = fullText;
+
+      // Sanitized HTML alternative
+      const readerBodyHtml = document.getElementById('readerBodyHtml');
+      const readerFormatToggleBar = document.getElementById('readerFormatToggleBar');
+      const readerShowTextBtn = document.getElementById('readerShowTextBtn');
+      const readerShowHtmlBtn = document.getElementById('readerShowHtmlBtn');
+
+      if (item.bodyHtml && item.bodyHtml.trim()) {
+        if (readerBodyHtml) readerBodyHtml.innerHTML = item.bodyHtml;
+        if (readerFormatToggleBar) readerFormatToggleBar.classList.remove('hidden');
+      } else {
+        if (readerFormatToggleBar) readerFormatToggleBar.classList.add('hidden');
+        if (readerBodyHtml) readerBodyHtml.innerHTML = '';
+      }
+
+      // Default to plain text
+      if (readerBodyText) readerBodyText.classList.remove('hidden');
+      if (readerBodyHtml) readerBodyHtml.classList.add('hidden');
+      if (readerShowTextBtn) readerShowTextBtn.classList.add('active');
+      if (readerShowHtmlBtn) readerShowHtmlBtn.classList.remove('active');
+
+      // Attachments
+      const readerAttachmentsBox = document.getElementById('readerAttachmentsBox');
+      const readerAttCount = document.getElementById('readerAttCount');
+      const readerAttList = document.getElementById('readerAttList');
+
+      if (item.attachments && item.attachments.length > 0) {
+        if (readerAttachmentsBox) readerAttachmentsBox.classList.remove('hidden');
+        if (readerAttCount) readerAttCount.textContent = item.attachments.length;
+        if (readerAttList) {
+          readerAttList.innerHTML = item.attachments.map(att => `
+            <span class="reader-att-pill">
+              <span>📎 ${escapeHtml(att.filename)}</span>
+              <span class="reader-att-size">(${escapeHtml(att.sizeFormatted || 'File')})</span>
+            </span>
+          `).join('');
+        }
+      } else {
+        if (readerAttachmentsBox) readerAttachmentsBox.classList.add('hidden');
+      }
+
+      // Quoted Conversation Thread
+      const readerQuotedBox = document.getElementById('readerQuotedBox');
+      const readerQuotedContent = document.getElementById('readerQuotedContent');
+      const readerQuotedArrow = document.getElementById('readerQuotedArrow');
+
+      if (item.quotedThread && item.quotedThread.trim()) {
+        if (readerQuotedBox) readerQuotedBox.classList.remove('hidden');
+        if (readerQuotedContent) {
+          readerQuotedContent.textContent = item.quotedThread;
+          readerQuotedContent.classList.add('hidden');
+        }
+        if (readerQuotedArrow) readerQuotedArrow.textContent = '▾';
+      } else {
+        if (readerQuotedBox) readerQuotedBox.classList.add('hidden');
+      }
+
+      if (readerReplyGmailBtn) {
+        const gmail = vipGmailUrl(item, receivedInbox(item));
+        readerReplyGmailBtn.hidden = !gmail;
+        if (gmail) readerReplyGmailBtn.href = gmail;
+        else readerReplyGmailBtn.removeAttribute('href');
+      }
 
       inboxActiveReaderPane.classList.remove('hidden');
-
-      // Smooth scroll reader into view
-      inboxActiveReaderPane.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      inboxView.classList.add('inbox-reading');
+      if (readerBodyContainer) readerBodyContainer.scrollTop = 0;
     }
 
     renderResponseCards();
   }
 
   function closeReaderPane() {
+    const previousId = activeExpandedCardId;
     if (inboxActiveReaderPane) inboxActiveReaderPane.classList.add('hidden');
+    const readerPlaceholder = document.getElementById('inboxReaderPlaceholder');
+    if (readerPlaceholder) readerPlaceholder.classList.remove('hidden');
     activeExpandedCardId = null;
     currentOpenItem = null;
+    inboxView.classList.remove('inbox-reading');
     renderResponseCards();
+    [...responsesList.querySelectorAll('.response-card')].find(card => card.dataset.id === previousId)?.focus();
   }
 
   if (closeReaderPaneBtn) closeReaderPaneBtn.addEventListener('click', closeReaderPane);
   if (readerCloseBottomBtn) readerCloseBottomBtn.addEventListener('click', closeReaderPane);
+
+  const mobileReaderBackBtn = document.getElementById('mobileReaderBackBtn');
+  if (mobileReaderBackBtn) mobileReaderBackBtn.addEventListener('click', closeReaderPane);
 
   if (readerCopyEmailBtn) {
     readerCopyEmailBtn.addEventListener('click', () => {
@@ -2410,9 +3385,46 @@ document.addEventListener('DOMContentLoaded', () => {
     });
   }
 
+  // Format Switcher Buttons (Plain Text vs Formatted HTML)
+  const readerShowTextBtn = document.getElementById('readerShowTextBtn');
+  const readerShowHtmlBtn = document.getElementById('readerShowHtmlBtn');
+
+  if (readerShowTextBtn) {
+    readerShowTextBtn.addEventListener('click', () => {
+      readerShowTextBtn.classList.add('active');
+      if (readerShowHtmlBtn) readerShowHtmlBtn.classList.remove('active');
+      if (readerBodyText) readerBodyText.classList.remove('hidden');
+      if (readerBodyHtml) readerBodyHtml.classList.add('hidden');
+    });
+  }
+
+  if (readerShowHtmlBtn) {
+    readerShowHtmlBtn.addEventListener('click', () => {
+      readerShowHtmlBtn.classList.add('active');
+      if (readerShowTextBtn) readerShowTextBtn.classList.remove('active');
+      if (readerBodyText) readerBodyText.classList.add('hidden');
+      if (readerBodyHtml) readerBodyHtml.classList.remove('hidden');
+    });
+  }
+
+  // Quoted Thread Toggle Listener
+  const readerQuotedToggle = document.getElementById('readerQuotedToggle');
+  const readerQuotedContent = document.getElementById('readerQuotedContent');
+  const readerQuotedArrow = document.getElementById('readerQuotedArrow');
+  if (readerQuotedToggle) {
+    readerQuotedToggle.addEventListener('click', () => {
+      if (readerQuotedContent) {
+        const isCollapsed = readerQuotedContent.classList.contains('hidden');
+        readerQuotedContent.classList.toggle('hidden', !isCollapsed);
+        if (readerQuotedArrow) readerQuotedArrow.textContent = isCollapsed ? '▴' : '▾';
+      }
+    });
+  }
+
   // Filter Switcher
   function switchInboxTab(tab) {
     currentActiveInboxTab = tab;
+    inboxVisibleLimit = inboxPageSize;
     renderInboxView(currentInboxResponses);
   }
 
@@ -2422,59 +3434,73 @@ document.addEventListener('DOMContentLoaded', () => {
   if (cardFilterGenuine) cardFilterGenuine.addEventListener('click', () => switchInboxTab('genuine'));
   if (cardFilterAutomated) cardFilterAutomated.addEventListener('click', () => switchInboxTab('automated'));
 
-  // Account Switcher Pill Listeners
-  const accountPillBtns = document.querySelectorAll('#inboxAccountPills .account-pill-btn');
-  accountPillBtns.forEach(btn => {
-    btn.addEventListener('click', () => {
-      accountPillBtns.forEach(b => b.classList.remove('active'));
-      btn.classList.add('active');
-      currentActiveAccountFilter = btn.getAttribute('data-account') || 'all';
+  function mailboxButton(email, label, count, selected) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'account-pill-btn';
+    button.dataset.account = email;
+    button.title = email;
+    button.classList.toggle('active', selected);
+    const name = document.createElement('span');
+    name.className = 'pill-text';
+    name.textContent = label;
+    const counter = document.createElement('span');
+    counter.className = 'pill-counter';
+    counter.textContent = count;
+    button.append(name, counter);
+    return button;
+  }
 
-      // Auto-switch to 'all' if selected account has 0 genuine but has automated replies
-      if (currentActiveAccountFilter !== 'all' && currentActiveInboxTab === 'genuine') {
-        const stats = (currentInboxResponses.stats && currentInboxResponses.stats.accounts) ? currentInboxResponses.stats.accounts : {};
-        const accInfo = stats[currentActiveAccountFilter];
-        if (accInfo && accInfo.genuineCount === 0 && accInfo.automatedCount > 0) {
-          currentActiveInboxTab = 'all';
-        }
-      }
-
-      renderInboxView(currentInboxResponses);
-    });
+  document.getElementById('inboxAccountPills').addEventListener('click', event => {
+    const button = event.target.closest('.account-pill-btn');
+    if (!button) return;
+    currentActiveAccountFilter = button.dataset.account || 'all';
+    inboxVisibleLimit = inboxPageSize;
+    renderInboxView(currentInboxResponses);
   });
 
+  const inboxSearchClearBtn = document.getElementById('inboxSearchClearBtn');
+  inboxLoadMore.addEventListener('click', () => {
+    inboxVisibleLimit += inboxPageSize;
+    renderResponseCards();
+  });
   if (inboxSearchInput) {
     inboxSearchInput.addEventListener('input', () => {
+      if (inboxSearchClearBtn) {
+        inboxSearchClearBtn.style.display = inboxSearchInput.value ? 'block' : 'none';
+      }
+      inboxVisibleLimit = inboxPageSize;
       renderResponseCards();
     });
   }
 
-  // Delegated Click: Clicking ANY card opens it in the large scrollable reader pane!
-  document.addEventListener('click', (e) => {
-    // 1. Trigger reader button on card
-    const triggerBtn = e.target.closest('.btn-trigger-reader');
-    if (triggerBtn) {
-      e.stopPropagation();
-      const id = triggerBtn.getAttribute('data-id');
-      const allItems = [...(currentInboxResponses.genuine || []), ...(currentInboxResponses.automated || [])];
-      const item = allItems.find(x => x.id === id);
-      if (item) openEmailInReaderPane(item);
-      return;
-    }
-
-    // 2. Click directly on response card
-    const card = e.target.closest('#responsesList .response-card');
-    if (card) {
-      const id = card.getAttribute('data-id');
-      if (activeExpandedCardId === id && inboxActiveReaderPane && !inboxActiveReaderPane.classList.contains('hidden')) {
-        closeReaderPane();
-      } else {
-        const allItems = [...(currentInboxResponses.genuine || []), ...(currentInboxResponses.automated || [])];
-        const item = allItems.find(x => x.id === id);
-        if (item) openEmailInReaderPane(item);
+  if (inboxSearchClearBtn) {
+    inboxSearchClearBtn.addEventListener('click', () => {
+      if (inboxSearchInput) {
+        inboxSearchInput.value = '';
+        inboxSearchClearBtn.style.display = 'none';
+        inboxSearchInput.focus();
       }
-      return;
-    }
+      inboxVisibleLimit = inboxPageSize;
+      renderResponseCards();
+    });
+  }
+
+  function selectInboxCard(event) {
+    const card = event.target.closest('.response-card');
+    if (!card) return;
+    const allItems = [...(currentInboxResponses.genuine || []), ...(currentInboxResponses.automated || [])];
+    const item = allItems.find(row => inboxItemKey(row) === card.dataset.id);
+    if (!item) return;
+    openEmailInReaderPane(item);
+    (window.matchMedia('(max-width: 900px)').matches ? mobileReaderBackBtn : closeReaderPaneBtn)?.focus();
+  }
+
+  responsesList.addEventListener('click', selectInboxCard);
+  responsesList.addEventListener('keydown', event => {
+    if (!['Enter', ' '].includes(event.key)) return;
+    event.preventDefault();
+    selectInboxCard(event);
   });
 
   function openInboxDetailModal(item) {
@@ -2550,7 +3576,7 @@ document.addEventListener('DOMContentLoaded', () => {
   const openPurgeModalBtn = document.getElementById('openPurgeModalBtn');
   const purgeAllBtnText = document.getElementById('purgeAllBtnText');
   const ghostSweeperTimer = document.getElementById('ghostSweeperTimer');
-  let ghostAutoSweeperRemainingSec = 300;
+  let ghostAutoSweeperRemainingSec = 30;
   let isGhostAutoSweeping = false;
 
   const bouncesIndicationBox = document.getElementById('bouncesIndicationBox');
@@ -2609,17 +3635,24 @@ document.addEventListener('DOMContentLoaded', () => {
     statBouncesCard.addEventListener('click', () => switchToMode('bounces'));
   }
 
-  // Account selector pills
-  if (bouncesAccountPills) {
-    bouncesAccountPills.querySelectorAll('.account-pill-btn').forEach(btn => {
-      btn.addEventListener('click', () => {
-        bouncesAccountPills.querySelectorAll('.account-pill-btn').forEach(b => b.classList.remove('active'));
-        btn.classList.add('active');
-        activeBounceAccount = btn.getAttribute('data-account') || (window.__activeSenderAccounts && window.__activeSenderAccounts[0]) || '';
-        loadBounceScanner(activeBounceAccount);
-      });
-    });
+  function renderBounceMailboxes(accounts) {
+    const active = accounts.filter(account => account.active);
+    if (!active.some(account => account.user === activeBounceAccount)) activeBounceAccount = active[0]?.user || '';
+    const signature = active.map(account => account.user).join(',');
+    if (bouncesAccountPills.dataset.accounts === signature) return;
+    bouncesAccountPills.dataset.accounts = signature;
+    bouncesAccountPills.replaceChildren(...active.map(account => mailboxButton(
+      account.user, account.label, 0, activeBounceAccount === account.user
+    )));
   }
+
+  bouncesAccountPills.addEventListener('click', event => {
+    const button = event.target.closest('.account-pill-btn');
+    if (!button) return;
+    bouncesAccountPills.querySelectorAll('.account-pill-btn').forEach(item => item.classList.toggle('active', item === button));
+    activeBounceAccount = button.dataset.account;
+    loadBounceScanner(activeBounceAccount);
+  });
 
   const clearAuditHistoryBtn = document.getElementById('clearAuditHistoryBtn');
   const emptyTrashBtn = document.getElementById('emptyTrashBtn');
@@ -2667,7 +3700,7 @@ document.addEventListener('DOMContentLoaded', () => {
         showToast('Error: ' + e.message, 'danger');
       } finally {
         clearAuditHistoryBtn.disabled = false;
-        clearAuditHistoryBtn.textContent = '🗑️ Clear History Log';
+        clearAuditHistoryBtn.textContent = '🗑️ Clear History Log';
       }
     });
   }
@@ -2760,11 +3793,11 @@ document.addEventListener('DOMContentLoaded', () => {
     } catch (e) {}
   }
 
-  // 1-Second Countdown Ticker: Automatically fires every 5 minutes
+  // 1-Second Countdown Ticker: Automatically fires every 30 seconds
   setInterval(async () => {
     ghostAutoSweeperRemainingSec--;
     if (ghostAutoSweeperRemainingSec <= 0) {
-      ghostAutoSweeperRemainingSec = 300; // Reset 5-min countdown
+      ghostAutoSweeperRemainingSec = 30; // Reset 30-sec countdown
       updateGhostSweeperTimerUI();
 
       // Trigger multi-inbox background auto-sweep across all accounts without requiring user interaction
@@ -2778,7 +3811,7 @@ document.addEventListener('DOMContentLoaded', () => {
           });
           const sweepData = await res.json();
           if (sweepData && sweepData.totalPurged > 0) {
-            showToast(`🧹 [5-Min Auto-Sweeper] Automatically cleaned ${sweepData.totalInboxPurged || 0} bounce notice(s) and ${sweepData.totalSentPurged || 0} sent email(s) across inboxes to Trash!`, 'success');
+            showToast(`🧹 [30-Sec Ghost Cleaner] Automatically cleaned ${sweepData.totalInboxPurged || 0} bounce notice(s) and ${sweepData.totalSentPurged || 0} sent email(s) across inboxes to Trash!`, 'success');
           }
         } catch (e) {
           console.warn('Ghost auto-sweep error:', e.message);
@@ -2793,8 +3826,8 @@ document.addEventListener('DOMContentLoaded', () => {
     }
   }, 1000);
 
-  // Sync with backend timer every 60s
-  setInterval(syncGhostSweeperStatus, 60000);
+  // Sync with backend timer every 10s
+  setInterval(syncGhostSweeperStatus, 10000);
   syncGhostSweeperStatus();
 
   // Auto-refresh bounce counts silently every 30s so user never sees stale numbers
@@ -2831,7 +3864,7 @@ document.addEventListener('DOMContentLoaded', () => {
     } catch (err) {
       console.warn('Failed to scan bounces:', err.message);
       if (bouncesClearList) {
-        bouncesClearList.innerHTML = `<div class="bounces-empty-notice"><span class="empty-icon">⚠️</span><h4>Failed to scan inbox</h4><p>${err.message}</p></div>`;
+        bouncesClearList.innerHTML = `<div class="bounces-empty-notice"><span class="empty-icon">⚠️</span><h4>Failed to scan inbox</h4><p>${err.message}</p></div>`;
       }
       if (bouncesIndicationTitle) bouncesIndicationTitle.textContent = 'Scan encountered a notice';
       if (bouncesIndicationText) bouncesIndicationText.textContent = err.message;
@@ -2938,7 +3971,7 @@ document.addEventListener('DOMContentLoaded', () => {
               </div>
               <div class="bounce-footer-actions">
                 <button type="button" class="btn-tiny btn-subtle btn-inspect-snippet" data-uid="${it.uid}">👁️ Full Diagnostic</button>
-                <button type="button" class="btn-card-delete btn-single-purge" data-uid="${it.uid}" data-recipient="${escapeHtml(it.failedRecipient || '')}">🗑️ Delete to Trash</button>
+                <button type="button" class="btn-card-delete btn-single-purge" data-uid="${it.uid}" data-recipient="${escapeHtml(it.failedRecipient || '')}">🗑️ Delete to Trash</button>
               </div>
             </div>
           </div>
@@ -2980,7 +4013,7 @@ document.addEventListener('DOMContentLoaded', () => {
           <div class="bounce-card bounce-card-doubt" data-uid="${it.uid}">
             <div class="bounce-card-header">
               <div class="bounce-header-left">
-                <span class="bounce-card-tag tag-warning">⚠️ REVIEW NEEDED (DOUBTFUL)</span>
+                <span class="bounce-card-tag tag-warning">⚠️ REVIEW NEEDED (DOUBTFUL)</span>
                 <span class="bounce-failed-recipient">❓ ${escapeHtml(it.failedRecipient || it.fromClean || 'Unknown')}</span>
               </div>
               <span class="bounce-card-date">${escapeHtml(it.dateStr || '')}</span>
@@ -2995,13 +4028,13 @@ document.addEventListener('DOMContentLoaded', () => {
             </div>
             <div class="bounce-card-footer">
               <div class="bounce-reason-label" style="color: #fbbf24;">
-                <span>⚠️ Note:</span>
+                <span>⚠️ Note:</span>
                 <strong>${escapeHtml(it.reason || 'Manual confirmation needed')}</strong>
               </div>
               <div class="bounce-footer-actions">
                 <button type="button" class="btn-tiny btn-subtle btn-inspect-snippet" data-uid="${it.uid}">👁️ Inspect Snippet</button>
-                <button type="button" class="btn-tiny btn-subtle btn-keep-item" data-uid="${it.uid}">🛡️ Keep in Inbox</button>
-                <button type="button" class="btn-card-delete btn-single-purge" data-uid="${it.uid}" data-recipient="${escapeHtml(it.failedRecipient || '')}">🗑️ Delete to Trash</button>
+                <button type="button" class="btn-tiny btn-subtle btn-keep-item" data-uid="${it.uid}">🛡️ Keep in Inbox</button>
+                <button type="button" class="btn-card-delete btn-single-purge" data-uid="${it.uid}" data-recipient="${escapeHtml(it.failedRecipient || '')}">🗑️ Delete to Trash</button>
               </div>
             </div>
           </div>
@@ -3270,7 +4303,7 @@ document.addEventListener('DOMContentLoaded', () => {
                   ${summaryText}
                 </div>
                 <div class="history-protection-pill">
-                  🛡️ Recruiter replies & ATS: 100% untouched
+                  🛡️ Recruiter replies & ATS: 100% untouched
                 </div>
               </div>
             </div>
@@ -3300,4 +4333,826 @@ document.addEventListener('DOMContentLoaded', () => {
   setInterval(pollAutonomousStatus, 1000); // 1-second live polling for autonomous engine!
   setInterval(loadValidationStats, 5000); // Keep RFC 5321 validation stats fresh every 5s!
   setInterval(loadInboxResponses, 30000); // Auto-refresh Inbox Radar responses every 30s!
+
+  // =====================================================
+  // FOREIGN COMPANY TRACKER
+  // =====================================================
+  const foreignTable = document.getElementById('foreignTableBody');
+  const foreignSummary = document.getElementById('foreignCountBar');
+  const foreignFooter = document.getElementById('foreignTableFooter');
+  const foreignSearch = document.getElementById('foreignSearchInput');
+  const foreignStatus = document.getElementById('foreignStatusFilter');
+  const foreignRegion = document.getElementById('foreignRegionFilter');
+  const foreignRefresh = document.getElementById('refreshForeignBtn');
+  const foreignPrev = document.getElementById('foreignPreviousPage');
+  const foreignNext = document.getElementById('foreignNextPage');
+  const foreignPageSize = 25;
+  let foreignCompanies = [];
+  let foreignPage = 1;
+  let foreignLoadState = 'idle';
+
+  function externalHttpUrl(value) {
+    try {
+      const url = new URL(value);
+      return ['http:', 'https:'].includes(url.protocol) ? url.href : '';
+    } catch {
+      return '';
+    }
+  }
+
+  function getForeignStatus(company) {
+    if (company.status === 'sent') return 'sent';
+    if (company.status === 'bounced') return 'bounced';
+    if (!company.status || company.status === 'not_sent') return 'not_sent';
+    return 'failed';
+  }
+
+  function showForeignTableMessage(message) {
+    foreignTable.innerHTML = '<tr><td colspan="7" class="table-empty-row">' + escapeHtml(message) + '</td></tr>';
+    foreignFooter.classList.add('hidden');
+  }
+
+  function applyForeignFilters() {
+    if (foreignLoadState !== 'ready') return;
+    const search = foreignSearch.value.trim().toLowerCase();
+    const rows = foreignCompanies.filter(company =>
+      (!search || [company.company, company.domain, company.email].some(value => String(value || '').toLowerCase().includes(search))) &&
+      (foreignStatus.value === 'all' || (foreignStatus.value === 'replied' ? company.hasReply : (getForeignStatus(company) === foreignStatus.value || (foreignStatus.value === 'failed' && getForeignStatus(company) === 'bounced')))) &&
+      (foreignRegion.value === 'all' || company.type === foreignRegion.value)
+    );
+    foreignSummary.textContent = `${rows.length.toLocaleString()} of ${foreignCompanies.length.toLocaleString()} companies`;
+    if (rows.length === 0) {
+      showForeignTableMessage(foreignCompanies.length ? 'No companies match these filters.' : 'The foreign directory is empty.');
+      return;
+    }
+    const totalPages = Math.ceil(rows.length / foreignPageSize);
+    foreignPage = Math.min(foreignPage, totalPages);
+    const offset = (foreignPage - 1) * foreignPageSize;
+    const statusLabels = { sent: 'SMTP accepted', bounced: 'Bounced', failed: 'Failed / skipped', not_sent: 'Pending' };
+    foreignTable.innerHTML = rows.slice(offset, offset + foreignPageSize).map((company, index) => {
+      const status = getForeignStatus(company);
+      const website = company.domain ? externalHttpUrl('https://' + company.domain) : '';
+      const reply = externalHttpUrl(company.gmailSearchUrl);
+      const sentDate = new Date(company.sentAt);
+      const date = company.sentAt && !Number.isNaN(sentDate.getTime())
+        ? sentDate.toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' })
+        : '—';
+      const domainHtml = website
+        ? '<a href="' + escapeHtml(website) + '" target="_blank" rel="noopener noreferrer">' + escapeHtml(company.domain) + '</a>'
+        : escapeHtml(company.domain || '');
+      const replyHtml = company.hasReply
+        ? (reply ? '<a class="directory-reply" href="' + escapeHtml(reply) + '" target="_blank" rel="noopener noreferrer">View reply ↗</a>'
+          : '<span class="directory-reply">Reply received</span>')
+        : '';
+      return `<tr>
+        <td>${offset + index + 1}</td>
+        <td><strong>${escapeHtml(company.company || company.domain || 'Unnamed company')}</strong><div class="directory-domain">${domainHtml} ${replyHtml}</div></td>
+        <td class="directory-email">${escapeHtml(company.email || '—')}</td>
+        <td>${escapeHtml(company.type || 'Foreign')}</td>
+        <td><span class="directory-status status-${status}">${statusLabels[status]}</span></td>
+        <td>${escapeHtml(date)}</td>
+        <td>${escapeHtml(company.senderAccount || '—')}</td>
+      </tr>`;
+    }).join('');
+    document.getElementById('foreignPageLabel').textContent = `Page ${foreignPage} of ${totalPages}`;
+    foreignPrev.disabled = foreignPage <= 1;
+    foreignNext.disabled = foreignPage >= totalPages;
+    foreignFooter.classList.remove('hidden');
+  }
+
+  async function loadForeignCompanies() {
+    if (foreignLoadState === 'loading') return;
+    foreignLoadState = 'loading';
+    foreignRefresh.disabled = true;
+    foreignSummary.textContent = 'Loading company directory…';
+    showForeignTableMessage('Loading companies…');
+    try {
+      const response = await fetch(`${API_BASE}/api/foreign-companies`);
+      const data = await response.json();
+      if (!response.ok || !Array.isArray(data.companies)) throw new Error('Directory unavailable');
+      foreignCompanies = data.companies;
+      const stats = { fStatTotal: data.total, fStatSent: data.sentCount, fStatFailed: data.failedCount, fStatPending: data.pendingCount, fStatReply: data.replyCount };
+      for (const [id, value] of Object.entries(stats)) document.getElementById(id).textContent = (value || 0).toLocaleString();
+      const oldRegion = foreignRegion.value;
+      foreignRegion.replaceChildren(new Option('All regions', 'all'));
+      for (const [region, names] of Object.entries(data.byRegion || {}).sort(([a], [b]) => a.localeCompare(b))) {
+        foreignRegion.add(new Option(`${region} (${names.length})`, region));
+      }
+      foreignRegion.value = Array.from(foreignRegion.options).some(option => option.value === oldRegion) ? oldRegion : 'all';
+      foreignLoadState = 'ready';
+      applyForeignFilters();
+    } catch {
+      foreignLoadState = 'error';
+      foreignSummary.textContent = 'Directory unavailable';
+      showForeignTableMessage('Could not load companies. Use Refresh to try again.');
+    } finally {
+      foreignRefresh.disabled = false;
+    }
+  }
+
+  function resetForeignPage() {
+    foreignPage = 1;
+    applyForeignFilters();
+  }
+  foreignSearch.addEventListener('input', resetForeignPage);
+  foreignStatus.addEventListener('change', resetForeignPage);
+  foreignRegion.addEventListener('change', resetForeignPage);
+  foreignRefresh.addEventListener('click', loadForeignCompanies);
+  foreignPrev.addEventListener('click', () => {
+    if (foreignPage > 1) foreignPage--;
+    applyForeignFilters();
+  });
+  foreignNext.addEventListener('click', () => {
+    foreignPage++;
+    applyForeignFilters();
+  });
+
+  // =====================================================
+  // 17. Technical Job & Assessment Radar Controller (Mandatory Verification)
+  // =====================================================
+  let allOpportunities = [];
+  let currentOppCategory = 'all';
+  let opportunityLoadState = 'idle';
+  const oppGrid = document.getElementById('oppCardsGrid');
+  const oppSummary = document.getElementById('oppResultSummary');
+  const oppRefresh = document.getElementById('refreshOppBtn');
+  const oppReset = document.getElementById('oppResetFiltersBtn');
+  const oppMore = document.getElementById('oppShowMoreBtn');
+  const oppPageSize = 24;
+  let oppVisibleCount = oppPageSize;
+
+  function isVerifiedOpportunity(opp) {
+    return opp.freshness?.state === 'checked';
+  }
+
+  function getOpportunitySkills(opp) {
+    const skills = opp.skills || opp.tags;
+    if (Array.isArray(skills)) return skills;
+    return typeof skills === 'string' ? skills.split(/[,;]+/).map(skill => skill.trim()).filter(Boolean) : [];
+  }
+
+  async function loadOpportunities() {
+    if (opportunityLoadState === 'loading') return;
+    opportunityLoadState = 'loading';
+    oppRefresh.disabled = true;
+    oppMore.classList.add('hidden');
+    oppReset.classList.add('hidden');
+    oppGrid.innerHTML = '<p class="radar-empty-state">Loading listings…</p>';
+    oppSummary.textContent = 'Loading listings…';
+
+    try {
+      const [listResponse, statsResponse] = await Promise.all([
+        fetch(`${API_BASE}/api/opportunities?limit=1000`),
+        fetch(`${API_BASE}/api/opportunities/stats`).catch(() => null)
+      ]);
+      if (!listResponse.ok) throw new Error('Unable to load listings');
+      const data = await listResponse.json();
+      if (!Array.isArray(data.opportunities)) throw new Error('Invalid listings response');
+      allOpportunities = data.opportunities;
+      const stats = statsResponse?.ok ? await statsResponse.json().catch(() => ({})) : {};
+      const counts = {
+        oppStatTotal: stats.totalActive ?? allOpportunities.length,
+        oppStatAts: stats.atsCount,
+        oppStatMumbai: stats.mumbaiCount,
+        oppStatRemoteIndia: stats.remoteIndiaCount,
+        oppStatLinkedin: stats.linkedinCount,
+        oppStatNaukri: stats.naukriCount,
+        oppStatWellfound: stats.wellfoundCount,
+        oppCountAll: allOpportunities.length,
+        oppSavedCount: allOpportunities.filter(opp => opp.isSaved).length
+      };
+      for (const [id, count] of Object.entries(counts)) document.getElementById(id).textContent = count ?? '—';
+      opportunityLoadState = 'ready';
+      applyOppFilters();
+    } catch {
+      opportunityLoadState = 'error';
+      oppGrid.innerHTML = '<p class="radar-empty-state" role="alert">Could not load listings. Use Refresh to try again.</p>';
+      oppSummary.textContent = 'Listings unavailable';
+    } finally {
+      oppRefresh.disabled = false;
+    }
+  }
+
+  function applyOppFilters() {
+    if (opportunityLoadState !== 'ready') return;
+    const searchInput = document.getElementById('oppSearchInput');
+    const search = searchInput ? searchInput.value.toLowerCase().trim() : '';
+
+    let filtered = allOpportunities.slice();
+
+    // 1-Click Category Filter
+    if (currentOppCategory === 'saved') {
+      filtered = filtered.filter(opp => opp.isSaved);
+    } else if (currentOppCategory === 'verified') {
+      filtered = filtered.filter(isVerifiedOpportunity);
+    } else if (currentOppCategory === 'recheck') {
+      filtered = filtered.filter(opp => !['checked', 'closed'].includes(opp.freshness?.state));
+    } else if (currentOppCategory === 'closed') {
+      filtered = filtered.filter(opp => opp.freshness?.state === 'closed');
+    } else if (currentOppCategory === 'startups') {
+      filtered = filtered.filter(o => {
+        const text = ((o.platformKey || '') + ' ' + (o.platform || '') + ' ' + (o.company || '') + ' ' + (o.directApplyUrl || '') + ' ' + (o.sourceName || '')).toLowerCase();
+        return text.includes('wellfound') || text.includes('ashby') || text.includes('greenhouse') || text.includes('startup') || text.includes('workatastartup') || text.includes('yc');
+      });
+    } else if (currentOppCategory === 'internships') {
+      filtered = filtered.filter(o => {
+        const text = ((o.role || '') + ' ' + (o.title || '') + ' ' + (o.description || '') + ' ' + (o.category || '')).toLowerCase();
+        return text.includes('intern') || text.includes('trainee') || text.includes('fellow');
+      });
+    } else if (currentOppCategory === 'platform_linkedin') {
+      filtered = filtered.filter(o => (o.platformKey || o.platform || '').toLowerCase().includes('linkedin'));
+    } else if (currentOppCategory === 'platform_naukri') {
+      filtered = filtered.filter(o => (o.platformKey || o.platform || '').toLowerCase().includes('naukri'));
+    } else if (currentOppCategory === 'platform_wellfound') {
+      filtered = filtered.filter(o => (o.platformKey || o.platform || '').toLowerCase().includes('wellfound'));
+    } else if (currentOppCategory === 'platform_ats') {
+      filtered = filtered.filter(o => (o.platformKey || o.platform || '').toLowerCase().includes('ats') || (o.directApplyUrl || '').includes('greenhouse') || (o.directApplyUrl || '').includes('ashby'));
+    } else if (currentOppCategory === 'mumbai') {
+      filtered = filtered.filter(o => /mumbai|powai|andheri|navi mumbai|thane|bkc|goregaon|lower parel/i.test((o.location || '') + ' ' + (o.workMode || '')));
+    } else if (currentOppCategory === 'remote') {
+      filtered = filtered.filter(o => /remote/i.test((o.workMode || '') + ' ' + (o.location || '')));
+    }
+
+    // Keyword Search
+    if (search) {
+      filtered = filtered.filter(o => {
+        const text = [
+          o.role || '',
+          o.company || '',
+          getOpportunitySkills(o).join(' '),
+          o.eligibility || '',
+          o.location || '',
+          o.description || '',
+          o.platform || ''
+        ].join(' ').toLowerCase();
+        return text.includes(search);
+      });
+    }
+
+    renderOpportunities(filtered);
+  }
+
+  function formatDeadlineBadge(isoOrDateStr) {
+    if (!isoOrDateStr) return '';
+    try {
+      const d = new Date(isoOrDateStr);
+      if (isNaN(d.getTime())) return escapeHtml(isoOrDateStr);
+      const now = new Date();
+      const diffDays = Math.ceil((d.getTime() - now.getTime()) / (1000 * 60 * 60 * 24));
+      const formatted = d.toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' });
+      if (diffDays < 0) {
+        return '<span style="color:#f85149;font-weight:600;">⏰ Closed on ' + formatted + '</span>';
+      } else if (diffDays === 0) {
+        return '<span style="color:#e3b341;font-weight:700;">⏰ Closes today (' + formatted + ')</span>';
+      } else if (diffDays <= 7) {
+        return '<span style="color:#e3b341;font-weight:600;">⏳ Closes in ' + diffDays + ' day' + (diffDays > 1 ? 's' : '') + ' (' + formatted + ')</span>';
+      }
+      return '<span>⏰ Deadline: ' + formatted + ' (' + diffDays + ' days left)</span>';
+    } catch (e) {
+      return escapeHtml(isoOrDateStr);
+    }
+  }
+
+  function renderOpportunities(list) {
+    const visible = list.slice(0, oppVisibleCount);
+    oppSummary.textContent = visible.length === list.length
+      ? `${list.length.toLocaleString()} ${list.length === 1 ? 'listing' : 'listings'}`
+      : `Showing ${visible.length.toLocaleString()} of ${list.length.toLocaleString()} listings`;
+    oppMore.classList.toggle('hidden', visible.length === list.length);
+    oppReset.classList.toggle('hidden', list.length > 0 || (currentOppCategory === 'all' && !oppSearchInput.value.trim()));
+
+    if (list.length === 0) {
+      const message = !allOpportunities.length
+        ? 'There are no listings in the catalog yet.'
+        : currentOppCategory === 'saved' && !oppSearchInput.value.trim()
+          ? 'Save a listing to find it here.'
+          : 'No listings match these filters.';
+      oppGrid.innerHTML = '<p class="radar-empty-state">' + message + '</p>';
+      return;
+    }
+
+    oppGrid.innerHTML = visible.map(opp => {
+      // Platform Styling
+      const pKey = (opp.platformKey || opp.platform || '').toLowerCase();
+      let platformClass = 'opp-platform-ats';
+      let platformBadge = opp.platformBadge || 'Direct ATS';
+      let platformName = opp.platform || 'Direct ATS';
+
+      if (pKey.includes('linkedin')) {
+        platformClass = 'opp-platform-linkedin';
+        platformBadge = 'LinkedIn';
+        platformName = 'LinkedIn';
+      } else if (pKey.includes('naukri')) {
+        platformClass = 'opp-platform-naukri';
+        platformBadge = 'Naukri';
+        platformName = 'Naukri.com';
+      } else if (pKey.includes('wellfound')) {
+        platformClass = 'opp-platform-wellfound';
+        platformBadge = 'Wellfound';
+        platformName = 'Wellfound';
+      } else if (pKey.includes('indeed')) {
+        platformClass = 'opp-platform-indeed';
+        platformBadge = 'Indeed';
+        platformName = 'Indeed';
+      }
+
+      // Location rule styling
+      const isMumbai = /mumbai|thane|navi mumbai|powai|bkc|andheri|goregaon/i.test((opp.location || '') + ' ' + (opp.workMode || ''));
+      const locTagClass = isMumbai ? 'opp-loc-mumbai' : 'opp-loc-remote';
+      const locLabel = opp.location || opp.workMode || 'Location unavailable';
+
+      // Category Tag Styling
+      let catClass = 'opp-tag-sde';
+      let catLabel = 'Software';
+      const rLower = (opp.role || opp.title || '').toLowerCase();
+      if (opp.category === 'genai' || /ai|llm|rag|agent|genai/i.test(rLower)) {
+        catClass = 'opp-tag-genai';
+        catLabel = 'AI & LLM';
+      } else if (opp.category === 'ml_data' || /ml|machine learning|data engineer/i.test(rLower)) {
+        catClass = 'opp-tag-ml';
+        catLabel = 'ML & Data';
+      } else if (/fullstack|full stack|mern/i.test(rLower)) {
+        catClass = 'opp-tag-sde';
+        catLabel = 'Full Stack';
+      } else if (/intern/i.test(rLower)) {
+        catClass = 'opp-tag-genai';
+        catLabel = 'Internship';
+      }
+
+      // Salary Evidence Display
+      const comp = opp.compensation || { isUndisclosed: true };
+      const compHtml = (!comp.isUndisclosed && comp.amountMonthlyInr)
+        ? '<div class="opp-salary-box"><i data-lucide="badge-dollar-sign" style="width:13px;height:13px;color:#34d399;"></i> ' + escapeHtml(comp.raw || ('₹' + comp.amountMonthlyInr.toLocaleString() + ' / mo')) + '</div>'
+        : '';
+
+      const freshness = opp.freshness || { state: 'unknown' };
+      const freshnessLabels = { checked: 'Recently checked', stale: 'Needs recheck', closed: 'Closed', unknown: 'Couldn’t verify' };
+      const lastChecked = freshness.checkedOn ? 'Last checked ' + freshness.checkedOn : 'No check date available';
+      const deadline = freshness.deadline ? ' · Deadline ' + freshness.deadline : '';
+      const roleTitle = opp.role || opp.title || 'Technical Role';
+      const skillsList = getOpportunitySkills(opp);
+      const tagsHtml = skillsList.slice(0, 3).map(t => '<span class="opp-tag">' + escapeHtml(t) + '</span>').join('');
+      const applyLink = freshness.state === 'closed' ? '' : externalHttpUrl(opp.directApplyUrl) || externalHttpUrl(opp.sourceUrl);
+      const companyName = opp.company || 'Tech Company';
+
+      return '<article class="opp-card" data-id="' + escapeHtml(opp.id) + '">' +
+          '<div>' +
+            '<div class="opp-card-header">' +
+              '<span class="opp-platform-badge ' + platformClass + '">' +
+                '<span class="dot-brand"></span>' +
+                escapeHtml(platformBadge) +
+              '</span>' +
+              '<span class="opp-verif-badge freshness-' + freshness.state + '">' + freshnessLabels[freshness.state] + '</span>' +
+            '</div>' +
+
+            '<div class="opp-card-company-row">' +
+              '<div class="opp-card-company" title="' + escapeHtml(companyName) + '">' +
+                '<i data-lucide="building" style="width:13px;height:13px;color:#94a3b8;flex-shrink:0;"></i>' +
+                '<span>' + escapeHtml(companyName) + '</span>' +
+              '</div>' +
+              '<span class="opp-tag ' + locTagClass + '">' +
+                '<i data-lucide="map-pin" style="width:11px;height:11px;"></i> ' + escapeHtml(locLabel) +
+              '</span>' +
+            '</div>' +
+
+            '<h3 class="opp-card-title" title="' + escapeHtml(roleTitle) + '">' + escapeHtml(roleTitle) + '</h3>' +
+
+            '<p class="listing-freshness">' + escapeHtml(lastChecked + deadline) + '</p>' +
+            compHtml +
+
+            '<div class="opp-badge-group">' +
+              '<span class="opp-tag ' + catClass + '">' + catLabel + '</span>' +
+              tagsHtml +
+            '</div>' +
+          '</div>' +
+
+          '<div class="opp-card-footer">' +
+            '<button type="button" class="opp-btn-pitch" data-opp-action="pitch">Draft email</button>' +
+            '<button type="button" class="opp-btn-pitch" data-opp-action="save" aria-pressed="' + Boolean(opp.isSaved) + '">' + (opp.isSaved ? 'Saved' : 'Save') + '</button>' +
+            (applyLink
+              ? '<a href="' + escapeHtml(applyLink) + '" target="_blank" rel="noopener noreferrer" class="opp-btn-apply">Apply ↗</a>'
+              : '<span class="opp-link-unavailable">' + (freshness.state === 'closed' ? 'Applications closed' : 'No application link') + '</span>') +
+          '</div>' +
+          (opp.id ? '<label class="opp-status-label">Application status<select data-opp-action="status">' +
+            ['unapplied', 'saved', 'applied', 'interviewing', 'offer', 'rejected'].map(status =>
+              '<option value="' + status + '"' + ((opp.applicationStatus || 'unapplied') === status ? ' selected' : '') + '>' +
+              status.charAt(0).toUpperCase() + status.slice(1) + '</option>'
+            ).join('') + '</select></label>' : '') +
+        '</article>';
+    }).join('');
+
+    // Instant Lucide Icons render
+    if (window.lucide && typeof window.lucide.createIcons === 'function') {
+      window.lucide.createIcons();
+    }
+  }
+
+  async function toggleSaveOpp(id) {
+    try {
+      const res = await fetch(API_BASE + '/api/opportunities/save', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ opportunityId: id })
+      });
+      const data = await res.json();
+      if (!res.ok || !data.success) throw new Error(data.error || 'Could not save the opportunity.');
+      const opp = allOpportunities.find(o => o.id === id);
+      if (opp) opp.isSaved = data.isSaved;
+      document.getElementById('oppSavedCount').textContent = allOpportunities.filter(item => item.isSaved).length;
+      showToast(data.isSaved ? 'Opportunity saved to bookmarks! 🔖' : 'Bookmark removed.', 'info');
+      applyOppFilters();
+    } catch (err) {
+      showToast('Error saving opportunity: ' + err.message, 'error');
+    }
+  };
+
+  async function updateOppStatus(id, status, select) {
+    try {
+      const res = await fetch(API_BASE + '/api/opportunities/status', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ opportunityId: id, status: status })
+      });
+      const data = await res.json();
+      if (!res.ok || !data.success) throw new Error(data.error || 'Could not update the application status.');
+      const opp = allOpportunities.find(o => o.id === id);
+      if (opp) opp.applicationStatus = status;
+      showToast('Status updated to: ' + status, 'success');
+    } catch (err) {
+      select.value = allOpportunities.find(opp => opp.id === id)?.applicationStatus || 'unapplied';
+      showToast('Error updating status: ' + err.message, 'error');
+    }
+  };
+
+  async function draftOppPitch(id) {
+    const opp = allOpportunities.find(o => o.id === id);
+    if (!opp) return;
+
+    showToast('Preparing personalized draft pitch...', 'info');
+    try {
+      const res = await fetch(API_BASE + '/api/opportunities/draft-email', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ opportunityId: id })
+      });
+      const draftData = await res.json();
+      if (!res.ok || !draftData.draft) throw new Error(draftData.error || 'Could not prepare the draft.');
+      const draftObj = draftData.draft;
+
+      const modal = document.getElementById('oppPitchModal');
+      const companyEl = document.getElementById('oppPitchCompany');
+      const roleEl = document.getElementById('oppPitchRole');
+      const recipEl = document.getElementById('oppPitchRecipient');
+      const subjEl = document.getElementById('oppPitchSubject');
+      const bodyEl = document.getElementById('oppPitchBody');
+      const directApplyLink = document.getElementById('oppPitchApplyDirectBtn');
+
+      const roleTitle = opp.role || opp.title || 'Technical Role';
+      if (companyEl) companyEl.value = draftData.company || opp.company;
+      if (roleEl) roleEl.value = draftData.role || roleTitle;
+      if (recipEl) {
+        const contact = opp.contactEmail || opp.recruiterEmail;
+        recipEl.value = typeof contact === 'string' && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(contact) ? contact : '';
+      }
+      if (subjEl) subjEl.value = draftObj.subject || ('Application: ' + roleTitle + ' - Ketan Tiwari');
+      if (bodyEl) bodyEl.value = draftObj.body || '';
+      if (directApplyLink) {
+        const applyUrl = opp.freshness?.state === 'closed' ? '' : externalHttpUrl(opp.directApplyUrl) || externalHttpUrl(opp.sourceUrl);
+        directApplyLink.classList.toggle('hidden', !applyUrl);
+        if (applyUrl) directApplyLink.href = applyUrl;
+        else directApplyLink.removeAttribute('href');
+      }
+
+      if (modal) {
+        modal.classList.remove('hidden');
+        modal.querySelector('#oppPitchCloseHeaderBtn').focus();
+      }
+    } catch (err) {
+      showToast('Error preparing pitch draft: ' + err.message, 'error');
+    }
+  };
+
+  let lastDraftButton = null;
+  oppGrid.addEventListener('click', async event => {
+    const button = event.target.closest('button[data-opp-action]');
+    const id = button?.closest('[data-id]')?.dataset.id;
+    if (!id || button.disabled) return;
+    button.disabled = true;
+    try {
+      if (button.dataset.oppAction === 'save') await toggleSaveOpp(id);
+      else {
+        lastDraftButton = button;
+        await draftOppPitch(id);
+      }
+    } finally {
+      button.disabled = false;
+    }
+  });
+  oppGrid.addEventListener('change', async event => {
+    const select = event.target.closest('select[data-opp-action="status"]');
+    const id = select?.closest('[data-id]')?.dataset.id;
+    if (!id) return;
+    select.disabled = true;
+    try {
+      await updateOppStatus(id, select.value, select);
+    } finally {
+      select.disabled = false;
+    }
+  });
+  oppMore.addEventListener('click', () => {
+    oppVisibleCount += oppPageSize;
+    applyOppFilters();
+  });
+  oppReset.addEventListener('click', () => {
+    oppSearchInput.value = '';
+    oppSearchInput.dispatchEvent(new Event('input'));
+    document.querySelector('#oppCategoryTabs [data-cat="all"]').click();
+    oppSearchInput.focus();
+  });
+
+  // Metric Strip & Category Mapping
+  const metricCategoryMap = {
+    'total': 'all',
+    'ats': 'platform_ats',
+    'mumbai': 'mumbai',
+    'remote': 'remote',
+    'linkedin': 'platform_linkedin',
+    'naukri': 'platform_naukri',
+    'wellfound': 'platform_wellfound'
+  };
+
+  // Category filter tabs
+  const catPills = document.querySelectorAll('#oppCategoryTabs .opp-cat-pill');
+  catPills.forEach(pill => {
+    pill.addEventListener('click', () => {
+      catPills.forEach(p => {
+        p.classList.toggle('active', p === pill);
+        p.setAttribute('aria-pressed', String(p === pill));
+      });
+      oppVisibleCount = oppPageSize;
+      currentOppCategory = pill.getAttribute('data-cat') || 'all';
+      applyOppFilters();
+    });
+  });
+
+  // Metric strip click handlers
+  document.querySelectorAll('#opportunitiesView .metric-pill').forEach(pill => {
+    pill.style.cursor = 'pointer';
+    pill.addEventListener('click', () => {
+      const metricType = pill.getAttribute('data-metric');
+      const targetCat = metricCategoryMap[metricType] || 'all';
+      const targetPill = document.querySelector(`#oppCategoryTabs [data-cat="${targetCat}"]`);
+      if (targetPill) {
+        targetPill.click();
+        targetPill.scrollIntoView({ behavior: 'smooth', inline: 'nearest', block: 'nearest' });
+      }
+    });
+  });
+
+  // Quick Search Bar with Instant Clear Button
+  const oppSearchInput = document.getElementById('oppSearchInput');
+  const oppSearchClearBtn = document.getElementById('oppSearchClearBtn');
+
+  if (oppSearchInput) {
+    oppSearchInput.addEventListener('input', () => {
+      oppVisibleCount = oppPageSize;
+      if (oppSearchClearBtn) {
+        if (oppSearchInput.value.trim().length > 0) {
+          oppSearchClearBtn.classList.remove('hidden');
+        } else {
+          oppSearchClearBtn.classList.add('hidden');
+        }
+      }
+      applyOppFilters();
+    });
+  }
+
+  if (oppSearchClearBtn) {
+    oppSearchClearBtn.addEventListener('click', () => {
+      if (oppSearchInput) {
+        oppSearchInput.value = '';
+        oppVisibleCount = oppPageSize;
+        oppSearchInput.focus();
+        oppSearchClearBtn.classList.add('hidden');
+        applyOppFilters();
+      }
+    });
+  }
+
+  const hiringScanButton = document.getElementById('discoverLiveOppBtn');
+  const hiringScanStatus = document.getElementById('hiringScanStatus');
+  const hiringScanDate = document.getElementById('hiringScanDate');
+  const hiringResults = document.getElementById('hiringDriveResults');
+  const hiringModes = document.querySelectorAll('[data-hiring-mode]');
+  const hiringScans = new Map();
+  const hiringErrors = new Map();
+  const hiringBusy = new Set();
+  const hiringRequested = new Map();
+  const hiringDayFormat = new Intl.DateTimeFormat('en-IN', {
+    weekday: 'short', day: 'numeric', month: 'short', timeZone: 'Asia/Kolkata'
+  });
+  const hiringTimeFormat = new Intl.DateTimeFormat('en-IN', {
+    hour: 'numeric', minute: '2-digit', timeZone: 'Asia/Kolkata'
+  });
+  const hiringDateTime = new Intl.DateTimeFormat('en-IN', {
+    day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit', timeZone: 'Asia/Kolkata'
+  });
+  const hiringMode = 'mumbai';
+  let hiringFilter = 'all';
+
+  function renderHiringScan() {
+    const saved = hiringScans.get(hiringMode);
+    const error = hiringErrors.get(hiringMode);
+    const busy = hiringBusy.has(hiringMode);
+    const allItems = saved?.items || [];
+    const items = allItems.filter(item => hiringFilter === 'all' || item.kind === hiringFilter);
+    hiringScanButton.disabled = busy;
+    hiringScanButton.textContent = busy ? 'Scanning Mumbai…' : 'Scan Mumbai';
+    hiringModes.forEach(button => button.setAttribute('aria-pressed', String(button.dataset.hiringMode === hiringFilter)));
+    hiringScanStatus.textContent = busy
+      ? 'Searching sources and checking dates and application details…'
+      : error || (saved?.scannedAt
+        ? `${items.length} ${items.length === 1 ? 'opportunity' : 'opportunities'} · Mumbai region`
+        : 'Scan for Mumbai internships, tech jobs and walk-ins with direct application pages.');
+    hiringScanStatus.classList.toggle('hiring-error', Boolean(error) && !busy);
+    hiringScanDate.textContent = saved?.scannedAt
+      ? `Last scan ${hiringDateTime.format(new Date(saved.scannedAt))} IST · ${saved.boardsChecked || 0} company boards${saved.searched === 0 ? ' · Web search quota unavailable; walk-in coverage limited' : saved.searched < saved.queries ? ' · Some search sources unavailable' : ''}`
+      : '';
+    hiringResults.replaceChildren();
+    if (!items.length && saved?.scannedAt && !busy && !error) {
+      const empty = document.createElement('p');
+      empty.className = 'radar-empty-state';
+      empty.textContent = allItems.length ? 'No results in this category.' : 'No listings met the Mumbai location and application checks in this scan.';
+      hiringResults.append(empty);
+    }
+    for (const item of items) {
+      const card = document.createElement('article');
+      card.className = 'hiring-result';
+      const kind = document.createElement('span');
+      const labels = { internship: 'Internship', job: 'Tech job', 'walk-in': 'Walk-in' };
+      kind.className = 'hiring-result-kind';
+      kind.textContent = labels[item.kind] || 'Listing';
+      const heading = document.createElement('h2');
+      heading.textContent = item.title;
+      const employer = document.createElement('p');
+      employer.textContent = `${item.company} · ${item.location}`;
+      const details = document.createElement('p');
+      const day = item.eventOn ? hiringDayFormat.format(new Date(item.eventOn + 'T12:00:00+05:30')) : (item.workMode || 'Company listing');
+      const timing = item.startsAt ? ` · ${hiringTimeFormat.format(item.startsAt)}${item.endsAt ? '–' + hiringTimeFormat.format(item.endsAt) : ''} IST` : '';
+      const deadline = item.registrationCutoff ? ` · Apply by ${hiringDateTime.format(item.registrationCutoff)} IST`
+        : item.registrationDay ? ` · Apply by ${hiringDayFormat.format(new Date(item.registrationDay + 'T12:00:00+05:30'))}` : '';
+      details.textContent = day + timing + deadline;
+      const actions = document.createElement('div');
+      actions.className = 'hiring-result-actions';
+      const href = externalHttpUrl(item.applyUrl);
+      if (href) {
+        const action = document.createElement('a');
+        action.href = href;
+        action.target = '_blank';
+        action.rel = 'noopener noreferrer';
+        action.className = 'btn-primary';
+        action.textContent = item.kind === 'job' || item.kind === 'internship'
+          ? 'Company application ↗' : item.directApply ? 'Apply / register ↗' : 'Open drive notice ↗';
+        actions.append(action);
+      }
+      if (item.sourceUrl !== item.applyUrl && externalHttpUrl(item.sourceUrl)) {
+        const source = document.createElement('a');
+        source.href = item.sourceUrl;
+        source.target = '_blank';
+        source.rel = 'noopener noreferrer';
+        source.textContent = 'Source ↗';
+        actions.append(source);
+      }
+      const context = document.createElement('p');
+      context.textContent = [item.sourceName, item.slotRequired ? 'Confirm your slot before attending' : ''].filter(Boolean).join(' · ');
+      card.append(kind, heading, employer, details);
+      if (item.requirements) {
+        const requirements = document.createElement('p');
+        requirements.textContent = item.requirements;
+        card.append(requirements);
+      }
+      card.append(actions, context);
+      hiringResults.append(card);
+    }
+  }
+
+  async function loadHiringScans() {
+    const mode = hiringMode;
+    if (hiringBusy.has(mode)) return;
+    const version = (hiringRequested.get(mode) || 0) + 1;
+    hiringRequested.set(mode, version);
+    try {
+      const res = await fetch(`${API_BASE}/api/opportunities/hiring-drives?mode=${mode}`);
+      const data = await res.json();
+      if (version !== hiringRequested.get(mode)) return;
+      if (!res.ok) throw new Error(data.error || 'Unable to load the last scan.');
+      hiringScans.set(mode, data);
+    } catch (err) {
+      if (version === hiringRequested.get(mode) && !hiringScans.has(mode)) hiringErrors.set(mode, err.message);
+    }
+    if (mode === hiringMode) renderHiringScan();
+  }
+
+  hiringModes.forEach(button => button.addEventListener('click', () => {
+    hiringFilter = button.dataset.hiringMode;
+    renderHiringScan();
+  }));
+
+  hiringScanButton.addEventListener('click', async () => {
+    const mode = hiringMode;
+    if (hiringBusy.has(mode)) return;
+    hiringRequested.set(mode, (hiringRequested.get(mode) || 0) + 1);
+    hiringBusy.add(mode);
+    hiringErrors.delete(mode);
+    renderHiringScan();
+    try {
+      const res = await fetch(`${API_BASE}/api/opportunities/hiring-drives/scan`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ mode })
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Hiring scan failed.');
+      hiringScans.set(mode, data);
+    } catch (err) {
+      hiringErrors.set(mode, err.message);
+    } finally {
+      hiringBusy.delete(mode);
+      if (mode === hiringMode) renderHiringScan();
+    }
+  });
+
+  oppRefresh.addEventListener('click', loadOpportunities);
+  setInterval(() => {
+    if (!opportunitiesView.classList.contains('hidden')) loadHiringScans();
+  }, 60000);
+  renderHiringScan();
+
+  // Pitch modal handlers
+  const oppPitchModal = document.getElementById('oppPitchModal');
+  const oppPitchCloseBtn = document.getElementById('oppPitchCloseBtn');
+  const oppPitchCopyBtn = document.getElementById('oppPitchCopyBtn');
+
+  const oppPitchCloseHeaderBtn = document.getElementById('oppPitchCloseHeaderBtn');
+
+  function closeOpportunityDraft() {
+    oppPitchModal.classList.add('hidden');
+    lastDraftButton?.focus();
+  }
+
+  if (oppPitchCloseBtn && oppPitchModal) {
+    oppPitchCloseBtn.addEventListener('click', () => {
+      closeOpportunityDraft();
+    });
+  }
+
+  if (oppPitchCloseHeaderBtn && oppPitchModal) {
+    oppPitchCloseHeaderBtn.addEventListener('click', () => {
+      closeOpportunityDraft();
+    });
+  }
+
+  if (oppPitchModal) {
+    oppPitchModal.addEventListener('click', (e) => {
+      if (e.target === oppPitchModal) {
+        closeOpportunityDraft();
+      }
+    });
+    oppPitchModal.addEventListener('keydown', event => {
+      if (event.key !== 'Tab') return;
+      const controls = [...oppPitchModal.querySelectorAll('button:not([disabled]), input, textarea, a[href]')]
+        .filter(control => control.getClientRects().length > 0);
+      const first = controls[0];
+      const last = controls[controls.length - 1];
+      if (event.shiftKey && document.activeElement === first) {
+        event.preventDefault();
+        last?.focus();
+      } else if (!event.shiftKey && document.activeElement === last) {
+        event.preventDefault();
+        first?.focus();
+      }
+    });
+  }
+
+  if (oppPitchCopyBtn) {
+    oppPitchCopyBtn.addEventListener('click', () => {
+      const subj = (document.getElementById('oppPitchSubject') || {}).value || '';
+      const body = (document.getElementById('oppPitchBody') || {}).value || '';
+      const textToCopy = 'Subject: ' + subj + '\n\n' + body;
+      navigator.clipboard.writeText(textToCopy).then(() => {
+        showToast('Pitch copied to clipboard! 📋', 'success');
+      }).catch(() => {
+        showToast('Failed to copy pitch to clipboard', 'error');
+      });
+    });
+  }
+
+  // Global escape listener for modals
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') {
+      if (!oppPitchModal.classList.contains('hidden')) closeOpportunityDraft();
+      document.querySelectorAll('.modal-overlay:not(.hidden)').forEach(modal => {
+        modal.classList.add('hidden');
+      });
+    }
+  });
+
 });

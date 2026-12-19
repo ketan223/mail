@@ -1,11 +1,13 @@
+const { getAccounts: getSenderAccounts } = require('./senderAccounts');
 const tls = require('tls');
 const fs = require('fs');
 const path = require('path');
 
 const DATA_DIR = path.join(__dirname, '../data');
 const PURGE_LOG_FILE = path.join(DATA_DIR, 'bounce_purge_log.json');
-const SENT_LOG_FILE = path.join(DATA_DIR, 'sent_log.json');
-const suppressionService = require('./suppressionService');
+const { extractDeliveryFailures, isDeliveryDaemon } = require('./deliveryNotices');
+const { recordDeliveryFailures } = require('./recordDeliveryFailure');
+const sentLogManager = require('./sentLogManager');
 
 // Helper to decode MIME headers
 function decodeMimeHeader(headerStr) {
@@ -105,28 +107,10 @@ function extractBodySnippet(rawChunk) {
 
 // Get credentials for account
 function getAccountCredentials(targetEmail) {
-  const accounts = [];
-  const u1 = (process.env.GMAIL_USER_1 || process.env.GMAIL_USER || '').toLowerCase().trim();
-  const p1 = (process.env.GMAIL_APP_PASSWORD_1 || process.env.GMAIL_APP_PASSWORD || '').replace(/\s+/g, '');
-  if (u1 && p1) accounts.push({ user: u1, pass: p1, label: u1.split('@')[0] });
-
-  const u2 = (process.env.GMAIL_USER_2 || '').toLowerCase().trim();
-  const p2 = (process.env.GMAIL_APP_PASSWORD_2 || '').replace(/\s+/g, '');
-  if (u2 && p2) accounts.push({ user: u2, pass: p2, label: u2.split('@')[0] });
-
-  const u3 = (process.env.GMAIL_USER_3 || '').toLowerCase().trim();
-  const p3 = (process.env.GMAIL_APP_PASSWORD_3 || '').replace(/\s+/g, '');
-  if (u3 && p3) accounts.push({ user: u3, pass: p3, label: u3.split('@')[0] });
-
-  const u4 = (process.env.GMAIL_USER_4 || '').toLowerCase().trim();
-  const p4 = (process.env.GMAIL_APP_PASSWORD_4 || '').replace(/\s+/g, '');
-  if (u4 && p4) accounts.push({ user: u4, pass: p4, label: u4.split('@')[0] });
-
-  if (accounts.length === 0) return null;
-  if (!targetEmail) return accounts[0];
+  const accounts = getSenderAccounts().filter(account => account.active);
+  if (!targetEmail) return accounts[0] || null;
   const normalized = targetEmail.toLowerCase().trim();
-  const found = accounts.find(a => a.user === normalized || a.label === normalized);
-  return found || accounts[0];
+  return accounts.find(account => account.user === normalized || account.id === normalized || account.label === normalized) || null;
 }
 
 // Detect trash folder name ([Gmail]/Bin or [Gmail]/Trash)
@@ -179,13 +163,11 @@ function getHistoricalFailedRecipients() {
     }
   } catch (e) {}
   try {
-    if (fs.existsSync(SENT_LOG_FILE)) {
-      const sent = JSON.parse(fs.readFileSync(SENT_LOG_FILE, 'utf8') || '[]');
-      for (const s of sent) {
-        if (s.email && s.email.includes('@')) {
-          const hasBounce = s.bouncedAt || (s.error && s.error.toLowerCase().includes('bounce'));
-          if (hasBounce) set.add(s.email.toLowerCase().trim());
-        }
+    const sent = sentLogManager.getActiveHistory();
+    for (const s of sent) {
+      if (s.email && s.email.includes('@')) {
+        const hasBounce = s.bouncedAt || (s.error && s.error.toLowerCase().includes('bounce'));
+        if (hasBounce) set.add(s.email.toLowerCase().trim());
       }
     }
   } catch (e) {}
@@ -211,8 +193,7 @@ function classifyBounceEmail(rawChunk) {
   const combined = (fromClean + ' ' + subjectClean + ' ' + snippet).toLowerCase();
 
   // HARD GATE 1: SENDER MUST EXPLICITLY BE A SYSTEM DAEMON / BOUNCE AGENT
-  const isDaemonSender = /mailer-daemon|postmaster|delivery\s*subsystem|mail\s*delivery\s*system|microsoftexchange|microsoft\s*outlook|onmicrosoft\.com/i.test(fromClean) ||
-                         /mailer-daemon|postmaster|microsoftexchange|microsoft\s*outlook/i.test(rawChunk.substring(0, 500));
+  const isDaemonSender = isDeliveryDaemon(fromClean);
   if (!isDaemonSender) {
     return {
       uid,
@@ -245,57 +226,16 @@ function classifyBounceEmail(rawChunk) {
     };
   }
 
-  // Extract failed recipient email (Google NDR, Microsoft Exchange, Office 365, Postmaster)
-  const recipMatch = rawChunk.match(/Delivery has failed to these recipients or groups:\s*[\r\n\s]*<?([a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,})>?/i) ||
-                     rawChunk.match(/Your message to\s+([a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,})\s+couldn['’]?t be delivered/i) ||
-                     rawChunk.match(/(?:message to|wasn['’]t delivered to|failed to deliver to)\s+([a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,})/i) ||
-                     rawChunk.match(/mailto:([a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,})/i) ||
-                     rawChunk.match(/Final-Recipient:\s*rfc822;\s*([a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,})/i) ||
-                     rawChunk.match(/The affected recipients are:\s*([a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,})/i) ||
-                     rawChunk.match(/<([a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,})>[\s\S]*?(?:550|User unknown|Address not found|couldn't be found|blocked)/i);
-  
-  let failedRecipient = recipMatch ? recipMatch[1].toLowerCase().trim() : '';
-
-  if (!failedRecipient) {
-    const splitMatch = rawChunk.match(/['’]([a-zA-Z0-9._%+-]+)['’]\s+wasn['’]?t found at\s+['’]([a-zA-Z0-9.-]+\.[a-zA-Z]{2,})['’]/i);
-    if (splitMatch) {
-      failedRecipient = `${splitMatch[1]}@${splitMatch[2]}`.toLowerCase().trim();
-    }
-  }
-
-  const hasDeliveryFailureSubject = /delivery\s*status\s*notification|undelivered\s*mail|failure\s*notice|mail\s*delivery\s*failed|returned\s*mail|undeliverable|delivery\s*has\s*failed|couldn['’]?t\s*be\s*delivered|failed\s*to\s*deliver/i.test(subjectClean);
-  const hasHardFailureSignal = /address\s*not\s*found|550\s*5\.1\.1|550\s*5\.4\.1|550\s*5\.4\.310|552\s*5\.7\.1|5\.1\.10|message\s*blocked|access\s*denied|domain\s*couldn['’]?t\s*be\s*found|user\s*unknown|recipient\s*address\s*rejected|mailbox\s*unavailable|the\s*email\s*account\s*that\s*you\s*tried\s*to\s*reach\s*does\s*not\s*exist|does\s*not\s*exist|dead|couldn['’]?t\s*be\s*delivered|wasn['’]?t\s*found\s*at|unknown\s*to\s*address|office\s*365|delivery\s*has\s*failed|dns\s*reported/i.test(combined);
-
-  // 1. Confirmed "Address not found" / "Message blocked" / Mail Subsystem / Outlook NDR failure (Clear to delete)
-  if (isDaemonSender && (hasDeliveryFailureSubject || hasHardFailureSignal)) {
-    let failureReason = 'Address not found / Delivery failure';
-    if (/domain\s*(?:does\s*not\s*exist|couldn['’]?t\s*be\s*found)|dead|dns\s*reported/i.test(combined)) {
-      failureReason = 'Domain does not exist / Dead domain';
-    } else if (/wasn['’]?t\s*found\s*at|unknown\s*to\s*address|5\.1\.10/i.test(combined)) {
-      failureReason = 'User unknown / Not found at recipient domain (Office 365 5.1.10)';
-    } else if (/delivery\s*has\s*failed/i.test(combined)) {
-      failureReason = 'Delivery has failed to recipients (Microsoft Exchange NDR)';
-    } else if (/550\s*5\.4\.1|message\s*blocked|access\s*denied/i.test(combined)) {
-      failureReason = 'Message blocked / Recipient access denied (550 5.4.1)';
-    } else if (/550\s*5\.1\.1|user\s*unknown/i.test(combined)) {
-      failureReason = '550 5.1.1 User Unknown / Address does not exist';
-    } else if (/mailbox\s*unavailable/i.test(combined)) {
-      failureReason = 'Mailbox unavailable / disabled';
-    } else if (/address\s*not\s*found/i.test(combined)) {
-      failureReason = 'Address not found (Mail Delivery Subsystem)';
-    }
-
+  const failures = extractDeliveryFailures({ from: fromClean, subject: subjectClean, raw: rawChunk, text: snippet });
+  const failedRecipient = failures[0]?.email || '';
+  if (failures.length) {
     return {
-      uid,
-      fromClean,
-      subjectClean,
-      dateStr,
-      failedRecipient,
-      snippet,
+      uid, fromClean, subjectClean, dateStr, failedRecipient, snippet, failures,
+      noticeId: rawChunk.match(/^Message-ID:\s*(\S+)/im)?.[1],
       classification: 'clear_to_delete',
       isSafeToDelete: true,
-      reason: failureReason,
-      tag: '🔴 CLEAR TO DELETE - ADDRESS NOT FOUND / BLOCKED'
+      reason: failures[0].reason,
+      tag: 'Confirmed delivery failure'
     };
   }
 
@@ -329,7 +269,7 @@ function classifyBounceEmail(rawChunk) {
 // -------------------------------------------------------------
 // 1. SCAN BOUNCES IN INBOX (PREVIEW)
 // -------------------------------------------------------------
-async function scanBouncesInInbox(targetAccountEmail, { previewLimit = 60 } = {}) {
+async function scanBouncesInInbox(targetAccountEmail, { previewLimit = 500 } = {}) {
   const acc = getAccountCredentials(targetAccountEmail);
   if (!acc.pass) {
     throw new Error(`No app password found for account ${acc.user}`);
@@ -338,7 +278,7 @@ async function scanBouncesInInbox(targetAccountEmail, { previewLimit = 60 } = {}
   return new Promise((resolve, reject) => {
     let socket;
     try {
-      socket = tls.connect(993, 'imap.gmail.com', { rejectUnauthorized: false });
+      socket = tls.connect(993, 'imap.gmail.com', { servername: 'imap.gmail.com' });
       socket.setEncoding('utf8');
       socket.setTimeout(30000);
     } catch (e) {
@@ -404,7 +344,7 @@ async function scanBouncesInInbox(targetAccountEmail, { previewLimit = 60 } = {}
         buf = '';
         step = 'SEARCH';
         // Comprehensive bounce search: mailer-daemon, postmaster, MicrosoftExchange, Microsoft Outlook, or failure notification subjects
-        socket.write(`A4 UID SEARCH OR (FROM "mailer-daemon") (OR (FROM "postmaster") (OR (FROM "MicrosoftExchange") (OR (FROM "Microsoft Outlook") (OR (SUBJECT "Delivery Status Notification") (OR (SUBJECT "Undeliverable") (OR (SUBJECT "Delivery has failed") (OR (SUBJECT "couldn't be delivered") (SUBJECT "Failure notice"))))))))\r\n`);
+        socket.write(`A4 UID SEARCH OR (FROM "mailer-daemon") (OR (FROM "Mail Delivery") (OR (FROM "postmaster") (OR (FROM "MicrosoftExchange") (OR (SUBJECT "Delivery Status") (OR (SUBJECT "Undeliverable") (OR (SUBJECT "Delivery has failed") (OR (SUBJECT "not delivered") (OR (SUBJECT "couldn't be delivered") (OR (SUBJECT "incomplete") (SUBJECT "Delay"))))))))))\r\n`);
       } else if (step === 'SEARCH' && buf.includes('A4 OK')) {
         const match = buf.match(/\* SEARCH ([\d\s]+)/);
         buf = '';
@@ -430,27 +370,30 @@ async function scanBouncesInInbox(targetAccountEmail, { previewLimit = 60 } = {}
         // Fetch preview for items (up to previewLimit)
         const recentSlice = allBounceUids.slice(-previewLimit);
         step = 'FETCH_PREVIEW';
-        socket.write(`A5 UID FETCH ${recentSlice.join(',')} (UID BODY.PEEK[HEADER.FIELDS (FROM TO SUBJECT DATE)] BODY.PEEK[TEXT]<0.800>)\r\n`);
+        socket.write(`A5 UID FETCH ${recentSlice.join(',')} (UID BODY.PEEK[HEADER.FIELDS (FROM TO SUBJECT DATE MESSAGE-ID IN-REPLY-TO)] BODY.PEEK[TEXT]<0.4096>)\r\n`);
       } else if (step === 'FETCH_PREVIEW' && buf.includes('A5 OK')) {
         const rawItems = buf.split(/\*\s+\d+\s+FETCH\s+/i).slice(1);
         buf = '';
 
+        const failures = [];
         for (const item of rawItems) {
           const classified = classifyBounceEmail(item);
           if (classified.classification === 'clear_to_delete' && classified.isSafeToDelete === true) {
             previewItems.push(classified);
-            if (classified.failedRecipient) {
-              // Permanently suppress so outreach engine NEVER emails this address or company again!
-              suppressionService.addSuppressed(classified.failedRecipient, {
-                reason: `Hard bounce: ${classified.reason || 'Address not found'}`,
-                bounceType: 'hard',
-                source: 'gmail_ndr_purge'
+            for (const failure of classified.failures) {
+              failures.push({
+                ...failure, senderAccount: acc.user,
+                noticeId: classified.noticeId, date: classified.dateStr
               });
-              registerFailedRecipientInSentLog(classified.failedRecipient, classified.reason);
             }
           } else if (classified.classification === 'doubt_review') {
             doubtfulItems.push(classified);
           }
+        }
+        try {
+          recordDeliveryFailures(failures, 'gmail_bounce_scan');
+        } catch (err) {
+          return safeClose({ account: acc.user, error: err.message, previewItems: [], doubtfulItems });
         }
 
         // Sort preview items newest first
@@ -464,8 +407,8 @@ async function scanBouncesInInbox(targetAccountEmail, { previewLimit = 60 } = {}
 
         const verifiedFailedRecipients = Array.from(new Set(
           previewItems
-            .filter(p => p.isSafeToDelete === true && p.failedRecipient)
-            .map(p => p.failedRecipient.toLowerCase().trim())
+            .filter(p => p.isSafeToDelete === true)
+            .flatMap(p => p.failures.map(failure => failure.email))
             .filter(Boolean)
         ));
 
@@ -524,7 +467,7 @@ async function purgeSentMailsForRecipients(targetAccountEmail, { recipientEmails
   return new Promise((resolve, reject) => {
     let socket;
     try {
-      socket = tls.connect(993, 'imap.gmail.com', { rejectUnauthorized: false });
+      socket = tls.connect(993, 'imap.gmail.com', { servername: 'imap.gmail.com' });
       socket.setEncoding('utf8');
       socket.setTimeout(90000);
     } catch (e) {
@@ -708,7 +651,7 @@ async function purgeBouncesFromInbox(targetAccountEmail, { uids = [], deleteAllC
     const inboxMoveRes = await new Promise((resolve, reject) => {
       let socket;
       try {
-        socket = tls.connect(993, 'imap.gmail.com', { rejectUnauthorized: false });
+        socket = tls.connect(993, 'imap.gmail.com', { servername: 'imap.gmail.com' });
         socket.setEncoding('utf8');
         socket.setTimeout(60000);
       } catch (e) {
@@ -889,7 +832,7 @@ async function emptyTrashPermanently(targetAccountEmail) {
   return new Promise((resolve, reject) => {
     let socket;
     try {
-      socket = tls.connect(993, 'imap.gmail.com', { rejectUnauthorized: false });
+      socket = tls.connect(993, 'imap.gmail.com', { servername: 'imap.gmail.com' });
       socket.setEncoding('utf8');
       socket.setTimeout(35000);
     } catch (e) {
@@ -943,47 +886,11 @@ async function emptyTrashPermanently(targetAccountEmail) {
   });
 }
 
-function registerFailedRecipientInSentLog(failedEmail, reason = 'Address not found') {
-  if (!failedEmail || !failedEmail.includes('@')) return;
-  const normEmail = failedEmail.toLowerCase().trim();
-  const domain = normEmail.split('@')[1];
-  try {
-    let history = [];
-    if (fs.existsSync(SENT_LOG_FILE)) {
-      history = JSON.parse(fs.readFileSync(SENT_LOG_FILE, 'utf8') || '[]');
-    }
-    const idx = history.findIndex(h => (h.email || '').toLowerCase().trim() === normEmail);
-    if (idx >= 0) {
-      if (history[idx].status !== 'skipped_invalid_domain') {
-        history[idx].status = 'skipped_invalid_domain';
-        history[idx].error = `Bounced: ${reason} (Permanent Hard Bounce)`;
-        fs.writeFileSync(SENT_LOG_FILE, JSON.stringify(history, null, 2), 'utf8');
-      }
-    } else {
-      history.push({
-        email: normEmail,
-        company: domain ? (domain.split('.')[0].charAt(0).toUpperCase() + domain.split('.')[0].slice(1)) : 'Unknown',
-        status: 'skipped_invalid_domain',
-        error: `Bounced: ${reason} (Hard NDR detected in Gmail)`,
-        timestamp: new Date().toISOString()
-      });
-      fs.writeFileSync(SENT_LOG_FILE, JSON.stringify(history, null, 2), 'utf8');
-    }
-  } catch (e) {
-    console.warn('[BOUNCE PURGE] Failed to update sent_log for bounce:', e.message);
-  }
-}
-
 // -------------------------------------------------------------
 // 3. FULL AUTONOMOUS MULTI-INBOX PURGE (DURING BREAKS & PERIODICALLY)
 // -------------------------------------------------------------
 async function autoPurgeAllAccounts({ onLog = null, purgeSent = true, sweepHistorical = false } = {}) {
-  const accounts = [
-    (process.env.GMAIL_USER_1 || process.env.GMAIL_USER || '').toLowerCase().trim(),
-    (process.env.GMAIL_USER_2 || '').toLowerCase().trim(),
-    (process.env.GMAIL_USER_3 || '').toLowerCase().trim(),
-    (process.env.GMAIL_USER_4 || '').toLowerCase().trim()
-  ].filter(Boolean);
+  const accounts = getSenderAccounts().filter(account => account.active).map(account => account.user);
 
   const results = {
     totalPurged: 0,
@@ -1055,6 +962,5 @@ module.exports = {
   clearPurgeHistory,
   emptyTrashPermanently,
   getAccountCredentials,
-  registerFailedRecipientInSentLog,
   autoPurgeAllAccounts
 };

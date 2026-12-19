@@ -1,0 +1,34 @@
+{
+  "_README": "DO NOT MODIFY THIS FILE. These are the permanently locked, golden email templates and resume mappings approved by Ketan Tiwari. 0% money/compensation/salary mentions.",
+  "locked_date": "2026-11-25",
+  "status": "FROZEN_LOCKED",
+  "templates": {
+    "mumbai_internship": {
+      "tier": "mumbai",
+      "name": "Mumbai MMR Internship",
+      "target_audience": "Mumbai / Navi Mumbai / Thane / Pune MMR tech companies & startups",
+      "subject": "Internship in AI Role - Ketan Tiwari - {{company}}",
+      "body": "Dear {{company}} Team,\n\nI hope you are doing well.\n\nI am writing to express my strong interest in joining {{company}} for an internship in an AI or Software Engineering role, with the objective of contributing directly to your engineering team.\n\nI operate as a hands-on developer with practical experience across full-stack systems and modern AI architectures. My background includes building full-stack web applications, integrating LLM and RAG pipelines, creating backend APIs, and working with modern frontend frameworks like React and Node.js.\n\nI am eager to learn, adapt quickly to your team's workflows, and take complete ownership of assigned tasks from day one. I am available to join immediately.\n\nPlease find my updated resume attached. I would welcome the opportunity for a brief introductory conversation.\n\nThank you for your time and consideration.\n\nBest regards,\nKetan Tiwari\ntiwariketan045@gmail.com",
+      "resume_source_file": "backend/data/Ketan_Resume_2027_Intern.pdf",
+      "resume_attachment_filename": "Ketan_Resume.pdf"
+    },
+    "india_tech": {
+      "tier": "india_tech",
+      "name": "Non-Mumbai Indian Tech Hubs",
+      "target_audience": "Bangalore, Pune, Hyderabad, Gurgaon, Noida, Delhi NCR & Indian Remote",
+      "subject": "Opportunity in AI Role - Ketan Tiwari - {{company}}",
+      "body": "Dear {{company}} Talent Team,\n\nI hope you are doing well.\n\nI am writing to express my strong interest in joining {{company}} in an AI or Software Engineering role, with the objective of driving immediate impact on your product engineering and scaling into a core full-time member of your team.\n\nHaving completed my B.Tech in Computer Science, I operate as an autonomous, full-lifecycle engineer who takes complex AI & backend architectures from design directly into production. I have hands-on experience building production-ready LLM/RAG pipelines, autonomous agentic workflows, scalable backend APIs, and high-performance web systems, with strong experience across both frontend and backend development.\n\nI own end-to-end deliverables independently with zero handholding, and I am available to start immediately in a remote capacity.\n\nPlease find my updated technical resume attached. I would welcome 10–15 minutes for a brief introductory conversation.\n\nThank you for your time and consideration.\n\nBest regards,\nKetan Tiwari\ntiwariketan045@gmail.com",
+      "resume_source_file": "backend/data/Ketan_Resume_2026_Tech.pdf",
+      "resume_attachment_filename": "Ketan_Tiwari_Resume.pdf"
+    },
+    "foreign_remote": {
+      "tier": "foreign",
+      "name": "Foreign & Global Remote",
+      "target_audience": "US, UK, Europe, APAC, Worldwide Remote",
+      "subject": "Opportunity in AI Role - Ketan Tiwari - {{company}}",
+      "body": "Dear {{company}} Talent Team,\n\nI hope you are doing well.\n\nI am writing to express my strong interest in joining {{company}} in an AI or Software Engineering role, with the objective of driving immediate impact on your product engineering and scaling into a core full-time member of your team.\n\nHaving completed my B.Tech in Computer Science, I operate as an autonomous, full-lifecycle engineer who takes complex AI & backend architectures from design directly into production. I have hands-on experience building production-ready LLM/RAG pipelines, autonomous agentic workflows, scalable backend APIs, and high-performance web systems, with strong experience across both frontend and backend development.\n\nI own end-to-end deliverables independently with zero handholding, and I am available to start immediately in a remote capacity. I am flexible to work in any required time zone with seamless team overlap.\n\nPlease find my updated technical resume attached. I would welcome 10–15 minutes for a brief introductory conversation.\n\nThank you for your time and consideration.\n\nBest regards,\nKetan Tiwari\ntiwariketan045@gmail.com",
+      "resume_source_file": "backend/data/Ketan_Resume_2026_Tech.pdf",
+      "resume_attachment_filename": "Ketan_Tiwari_TECH.pdf"
+    }
+  }
+}

@@ -16,6 +16,11 @@ class SuppressionService {
     this.auditLogs = [];
     this.deferredQueue = new Map(); // email -> { email, retryCount, nextRetryAt, error }
     this.maxRetries = 3;
+
+    this.suppressionDirty = false;
+    this.auditDirty = false;
+    this.saveTimer = null;
+
     this.loadSuppressionList();
     this.loadAuditLogs();
   }
@@ -32,19 +37,10 @@ class SuppressionService {
           }
         });
       } else {
-        this.saveSuppressionList();
+        this.saveSuppressionListSync();
       }
     } catch (err) {
       console.warn('[SUPPRESSION] Error loading suppression list:', err.message);
-    }
-  }
-
-  saveSuppressionList() {
-    try {
-      const arr = Array.from(this.suppressionMap.values());
-      fs.writeFileSync(SUPPRESSION_FILE, JSON.stringify(arr, null, 2), 'utf8');
-    } catch (err) {
-      console.warn('[SUPPRESSION] Error saving suppression list:', err.message);
     }
   }
 
@@ -54,7 +50,7 @@ class SuppressionService {
         const raw = fs.readFileSync(AUDIT_LOG_FILE, 'utf8');
         this.auditLogs = JSON.parse(raw || '[]');
       } else {
-        this.saveAuditLogs();
+        this.saveAuditLogsSync();
       }
     } catch (err) {
       console.warn('[AUDIT] Error loading audit logs:', err.message);
@@ -62,38 +58,87 @@ class SuppressionService {
     }
   }
 
-  saveAuditLogs() {
+  // Debounced non-blocking async disk writer
+  scheduleDiskWrite() {
+    if (this.saveTimer) return;
+    this.saveTimer = setTimeout(() => {
+      this.saveTimer = null;
+      this.flushPendingWrites();
+    }, 800);
+  }
+
+  flushPendingWrites() {
+    if (this.suppressionDirty) {
+      this.suppressionDirty = false;
+      const arr = Array.from(this.suppressionMap.values());
+      fs.writeFile(SUPPRESSION_FILE, JSON.stringify(arr, null, 2), 'utf8', (err) => {
+        if (err) console.warn('[SUPPRESSION] Async save warning:', err.message);
+      });
+    }
+
+    if (this.auditDirty) {
+      this.auditDirty = false;
+      if (this.auditLogs.length > 5000) {
+        this.auditLogs = this.auditLogs.slice(-5000);
+      }
+      fs.writeFile(AUDIT_LOG_FILE, JSON.stringify(this.auditLogs, null, 2), 'utf8', (err) => {
+        if (err) console.warn('[AUDIT] Async save warning:', err.message);
+      });
+    }
+  }
+
+  saveSuppressionList() {
+    this.suppressionDirty = true;
+    this.scheduleDiskWrite();
+  }
+
+  saveSuppressionListSync() {
     try {
-      // Keep last 5000 audit log entries to prevent excessive file size
+      const arr = Array.from(this.suppressionMap.values());
+      fs.writeFileSync(SUPPRESSION_FILE, JSON.stringify(arr, null, 2), 'utf8');
+      this.suppressionDirty = false;
+    } catch (err) {
+      console.warn('[SUPPRESSION] Error saving suppression list sync:', err.message);
+    }
+  }
+
+  saveAuditLogs() {
+    this.auditDirty = true;
+    this.scheduleDiskWrite();
+  }
+
+  saveAuditLogsSync() {
+    try {
       if (this.auditLogs.length > 5000) {
         this.auditLogs = this.auditLogs.slice(-5000);
       }
       fs.writeFileSync(AUDIT_LOG_FILE, JSON.stringify(this.auditLogs, null, 2), 'utf8');
+      this.auditDirty = false;
     } catch (err) {
-      console.warn('[AUDIT] Error saving audit logs:', err.message);
+      console.warn('[AUDIT] Error saving audit logs sync:', err.message);
     }
   }
 
-  /**
-   * Check if an email address is currently suppressed
-   */
+  flushSync() {
+    if (this.saveTimer) {
+      clearTimeout(this.saveTimer);
+      this.saveTimer = null;
+    }
+    if (this.suppressionDirty) this.saveSuppressionListSync();
+    if (this.auditDirty) this.saveAuditLogsSync();
+  }
+
   isSuppressed(email) {
     if (!email) return false;
     const norm = email.toLowerCase().trim();
     return this.suppressionMap.has(norm);
   }
 
-  /**
-   * Get suppression record if present
-   */
   getSuppressionRecord(email) {
     if (!email) return null;
     return this.suppressionMap.get(email.toLowerCase().trim()) || null;
   }
 
-  /**
-   * Permanently suppress an email address (e.g. on hard bounce or manual suppression)
-   */
   addSuppressed(email, { reason = 'Hard bounce', bounceType = 'hard', source = 'system' } = {}) {
     if (!email) return null;
     const norm = email.toLowerCase().trim();
@@ -106,205 +151,167 @@ class SuppressionService {
     };
     this.suppressionMap.set(norm, record);
     this.saveSuppressionList();
-
     this.logAudit({
       email: norm,
       validation_status: 'suppressed',
       validation_reason: reason,
       bounce_type: bounceType,
-      suppression_status: true
+      suppression_status: true,
+      details: { source }
     });
-
     return record;
   }
 
-  /**
-   * Remove an email from suppression list
-   */
   removeSuppressed(email) {
     if (!email) return false;
     const norm = email.toLowerCase().trim();
     const deleted = this.suppressionMap.delete(norm);
     if (deleted) {
       this.saveSuppressionList();
+      this.logAudit({
+        email: norm,
+        validation_status: 'unsuppressed',
+        validation_reason: 'Manual removal from suppression list',
+        suppression_status: false
+      });
     }
     return deleted;
   }
 
-  /**
-   * Log an email validation/dispatch check in audit trail
-   */
+  handleTemporaryFailure(email, errorReason = 'Temporary connection error') {
+    if (!email) return { queued: false, reason: 'Invalid email' };
+    const norm = email.toLowerCase().trim();
+    if (this.isSuppressed(norm)) {
+      return { queued: false, reason: 'Already permanently suppressed' };
+    }
+
+    const current = this.deferredQueue.get(norm) || {
+      email: norm,
+      retryCount: 0,
+      nextRetryAt: null,
+      error: errorReason
+    };
+
+    current.retryCount++;
+    current.error = errorReason;
+
+    if (current.retryCount >= this.maxRetries) {
+      this.deferredQueue.delete(norm);
+      this.addSuppressed(norm, {
+        reason: `Exceeded max retry attempts (${this.maxRetries}). Last error: ${errorReason}`,
+        bounceType: 'repeated_soft_fail',
+        source: 'retry_exhaustion'
+      });
+      return {
+        queued: false,
+        suppressed: true,
+        reason: `Exceeded ${this.maxRetries} retries - marked for suppression`
+      };
+    } else {
+      const backoffHours = Math.pow(2, current.retryCount);
+      current.nextRetryAt = new Date(Date.now() + backoffHours * 3600000).toISOString();
+      this.deferredQueue.set(norm, current);
+      this.logAudit({
+        email: norm,
+        validation_status: 'deferred',
+        validation_reason: `Soft failure: ${errorReason}. Scheduled retry #${current.retryCount} after ${backoffHours}h`,
+        suppression_status: false,
+        details: { retryCount: current.retryCount, nextRetryAt: current.nextRetryAt }
+      });
+      return {
+        queued: true,
+        retryCount: current.retryCount,
+        nextRetryAt: current.nextRetryAt
+      };
+    }
+  }
+
+  isDeferred(email) {
+    if (!email) return false;
+    const norm = email.toLowerCase().trim();
+    const item = this.deferredQueue.get(norm);
+    if (!item) return false;
+    if (new Date(item.nextRetryAt).getTime() > Date.now()) {
+      return true;
+    }
+    return false;
+  }
+
   logAudit({
     email,
     validation_status,
-    validation_reason,
+    validation_reason = '',
     bounce_type = null,
     suppression_status = false,
     details = {}
   }) {
     if (!email) return;
-    const record = {
+    const entry = {
       email: email.toLowerCase().trim(),
-      validation_status, // 'valid', 'invalid', 'suppressed', 'pending_verification', 'inconclusive'
+      validation_status,
       validation_reason,
       checked_at: new Date().toISOString(),
-      bounce_type,       // 'hard', 'soft', null
-      suppression_status: Boolean(suppression_status),
+      bounce_type,
+      suppression_status,
       details
     };
-    this.auditLogs.push(record);
+    this.auditLogs.push(entry);
     this.saveAuditLogs();
-    return record;
   }
 
-  /**
-   * Parse an SMTP or provider error to classify hard vs soft bounce
-   */
-  parseSmtpError(err) {
-    const msg = (err && (err.message || String(err))) || '';
-    const code = err && err.responseCode ? err.responseCode : 0;
-
-    // Hard Bounces (5xx permanent failures)
-    // 550 5.1.1: Recipient address rejected / User unknown / Mailbox not found
-    if (
-      code === 550 ||
-      code === 551 ||
-      code === 552 ||
-      code === 553 ||
-      code === 554 ||
-      /550\s*5\.1\.1/i.test(msg) ||
-      /mailbox\s*(not\s*found|unavailable|does\s*not\s*exist)/i.test(msg) ||
-      /user\s*(unknown|not\s*found|does\s*not\s*exist)/i.test(msg) ||
-      /recipient\s*(address\s*)?rejected/i.test(msg) ||
-      /no\s*such\s*(user|recipient|mailbox)/i.test(msg) ||
-      /address\s*(does\s*not\s*exist|not\s*found)/i.test(msg) ||
-      /invalid\s*recipient/i.test(msg) ||
-      /access\s*denied/i.test(msg)
-    ) {
-      return {
-        isHardBounce: true,
-        isSoftBounce: false,
-        bounceType: 'hard',
-        retryable: false,
-        reason: msg || 'Permanent hard bounce (550 Mailbox not found)'
-      };
-    }
-
-    // Soft Bounces (4xx temporary failures or rate limits)
-    if (
-      (code >= 400 && code < 500) ||
-      /421|450|451|452/i.test(msg) ||
-      /try\s*again\s*later/i.test(msg) ||
-      /temporar(y|ily)\s*(deferred|unavailable|rejected)/i.test(msg) ||
-      /rate\s*limit/i.test(msg) ||
-      /too\s*many\s*connections/i.test(msg) ||
-      /busy|greylist/i.test(msg) ||
-      /timeout|etimedout|econnreset/i.test(msg)
-    ) {
-      return {
-        isHardBounce: false,
-        isSoftBounce: true,
-        bounceType: 'soft',
-        retryable: true,
-        reason: msg || 'Temporary soft bounce / rate limit'
-      };
-    }
-
-    return {
-      isHardBounce: false,
-      isSoftBounce: false,
-      bounceType: null,
-      retryable: false,
-      reason: msg || 'Unknown error'
-    };
-  }
-
-  /**
-   * Schedule or record a soft bounce / temporary failure for retry
-   */
-  handleTemporaryFailure(email, errorMsg) {
-    const norm = email.toLowerCase().trim();
-    const existing = this.deferredQueue.get(norm) || { retryCount: 0 };
-    const nextRetryCount = existing.retryCount + 1;
-
-    if (nextRetryCount > this.maxRetries) {
-      this.deferredQueue.delete(norm);
-      this.logAudit({
-        email: norm,
-        validation_status: 'invalid',
-        validation_reason: `Exceeded max retries (${this.maxRetries}) on temporary failures: ${errorMsg}`,
-        bounce_type: 'soft',
-        suppression_status: false
-      });
-      return { retryScheduled: false, reason: 'Max retries exceeded' };
-    }
-
-    // Exponential backoff: 2^(retryCount) * 15 minutes
-    const backoffMs = Math.pow(2, nextRetryCount) * 15 * 60 * 1000;
-    const nextRetryAt = new Date(Date.now() + backoffMs).toISOString();
-
-    this.deferredQueue.set(norm, {
-      email: norm,
-      retryCount: nextRetryCount,
-      nextRetryAt,
-      lastError: errorMsg
-    });
-
-    this.logAudit({
-      email: norm,
-      validation_status: 'inconclusive',
-      validation_reason: `Temporary failure (Attempt ${nextRetryCount}/${this.maxRetries}). Next retry at: ${nextRetryAt}: ${errorMsg}`,
-      bounce_type: 'soft',
-      suppression_status: false
-    });
-
-    return { retryScheduled: true, retryCount: nextRetryCount, nextRetryAt };
-  }
-
-  /**
-   * Compute aggregated statistics for the dashboard
-   */
-  getDashboardStats() {
-    let valid = 0;
-    let invalid = 0;
-    let suppressed = this.suppressionMap.size;
-    let pendingVerification = 0;
-    let temporaryFailures = 0;
-
-    const latestByEmail = new Map();
-    this.auditLogs.forEach(entry => {
-      latestByEmail.set(entry.email, entry);
-    });
-
-    latestByEmail.forEach(entry => {
-      if (entry.validation_status === 'valid') valid++;
-      else if (entry.validation_status === 'invalid') invalid++;
-      else if (entry.validation_status === 'inconclusive' || entry.validation_status === 'pending_verification') {
-        pendingVerification++;
-      }
-      if (entry.bounce_type === 'soft') {
-        temporaryFailures++;
-      }
-    });
-
-    return {
-      valid,
-      invalid,
-      suppressed,
-      pendingVerification,
-      temporaryFailures,
-      totalSuppressed: this.suppressionMap.size,
-      totalAuditEntries: this.auditLogs.length,
-      deferredQueueSize: this.deferredQueue.size
-    };
-  }
-
-  getAllSuppressed() {
+  getSuppressedList() {
     return Array.from(this.suppressionMap.values());
+  }
+
+  parseSmtpError(error) {
+    const reason = error?.response || error?.message || 'Unknown SMTP error';
+    const code = Number(error?.responseCode || reason.match(/^([45]\d{2})(?:[ -]|$)/)?.[1]);
+    const isSoftBounce = (code >= 400 && code < 500) ||
+      (!code && /\b(?:greylist\w*|timeout|etimedout|econnreset)\b/i.test(reason));
+    const isHardBounce = !isSoftBounce &&
+      (/\b5\.1\.(?:0|1|2|3)\b/.test(reason) ||
+        /mailbox (?:not found|does not exist)|user unknown|no such (?:user|recipient|mailbox)|invalid recipient/i.test(reason));
+    return {
+      isHardBounce,
+      isSoftBounce,
+      retryable: isSoftBounce,
+      bounceType: isHardBounce ? 'hard' : isSoftBounce ? 'soft' : null,
+      reason
+    };
+  }
+
+  getDashboardStats() {
+    const stats = {
+      valid: 0,
+      invalid: 0,
+      suppressed: this.suppressionMap.size,
+      pendingVerification: 0,
+      temporaryFailures: 0
+    };
+    const latest = new Map(this.auditLogs.map(entry => [entry.email, entry]));
+    for (const entry of latest.values()) {
+      const status = entry.validation_status;
+      if (status === 'valid' || status === 'invalid') stats[status]++;
+      if (status === 'inconclusive' || status === 'pending_verification') stats.pendingVerification++;
+      if (status === 'deferred' || entry.bounce_type === 'soft') stats.temporaryFailures++;
+    }
+    return stats;
   }
 
   getAuditLogs(limit = 100) {
     return this.auditLogs.slice(-limit).reverse();
+  }
+
+  getDeferredQueue() {
+    return Array.from(this.deferredQueue.values());
+  }
+
+  getMetrics() {
+    return {
+      totalSuppressed: this.suppressionMap.size,
+      totalAudited: this.auditLogs.length,
+      totalDeferred: this.deferredQueue.size
+    };
   }
 }
 

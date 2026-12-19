@@ -4,93 +4,186 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Resume Blaster | HR Outreach Automation</title>
-  <link rel="stylesheet" href="styles.css">
+  <link rel="stylesheet" href="styles.css?v=7.4">
+  <link rel="stylesheet" href="workspace.css?v=11">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Manrope:wght@500;600;700;800&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet">
 </head>
 <body>
   <div class="app-layout">
-    <!-- Top Navigation / Status Header -->
-    <header class="app-header">
+    <aside class="workspace-sidebar" aria-label="Resume Blaster">
       <div class="header-brand">
-        <div class="brand-badge">⚡ DIRECT DISPATCH</div>
-        <h1>Resume Blaster</h1>
-        <span class="version-tag">v1.2</span>
+        <span class="brand-mark" aria-hidden="true"><span></span></span>
+        <span class="brand-title">Resume Blaster</span>
       </div>
-      <!-- Top Mode Switcher -->
-      <div class="header-mode-nav">
-        <button type="button" id="modeAutonomousBtn" class="mode-tab-btn active">
-          <span class="mode-tab-icon">🤖</span>
+      <nav id="workspaceNavigation" class="header-mode-nav" aria-label="Workspace views">
+        <span class="nav-section-label">Outreach</span>
+        <button type="button" id="modeAutonomousBtn" class="mode-tab-btn active" aria-controls="autonomousView" aria-current="page">
+          <span class="workspace-nav-icon" aria-hidden="true">⌘</span>
           <span class="mode-tab-label">AI Autopilot</span>
-          <span class="mode-tab-pill">60 / Batch</span>
         </button>
-        <button type="button" id="modeManualBtn" class="mode-tab-btn">
-          <span class="mode-tab-icon">📁</span>
+        <button type="button" id="modeManualBtn" class="mode-tab-btn" aria-controls="manualWorkspaceGrid">
+          <span class="workspace-nav-icon" aria-hidden="true">▤</span>
           <span class="mode-tab-label">PDF Campaign</span>
         </button>
-        <button type="button" id="modeInboxBtn" class="mode-tab-btn">
-          <span class="mode-tab-icon">📬</span>
+        <button type="button" id="modeFollowUpsBtn" class="mode-tab-btn" aria-controls="followUpsView">
+          <span class="workspace-nav-icon" aria-hidden="true">◷</span>
+          <span class="mode-tab-label">Follow-up Queue</span>
+        </button>
+        <button type="button" id="modeInboxBtn" class="mode-tab-btn" aria-controls="inboxView">
+          <span class="workspace-nav-icon" aria-hidden="true">▱</span>
           <span class="mode-tab-label">Inbox Radar</span>
-          <span class="mode-tab-pill tab-pill-highlight" id="navGenuineBadge">🎯 22 Leads</span>
+          <span class="mode-tab-pill" id="navGenuineBadge" hidden></span>
         </button>
-        <button type="button" id="modeBouncesBtn" class="mode-tab-btn">
-          <span class="mode-tab-icon">🧹</span>
-          <span class="mode-tab-label">Ghost Cleaner</span>
-          <span class="mode-tab-pill tab-pill-warning" id="navBounceCountBadge">Auto-Clean</span>
+        <button type="button" id="modeBouncesBtn" class="mode-tab-btn" aria-controls="bouncesView">
+          <span class="workspace-nav-icon" aria-hidden="true">◇</span>
+          <span class="mode-tab-label">Bounce Cleanup</span>
+          <span class="mode-tab-pill nav-hidden-count" id="navBounceCountBadge"></span>
         </button>
-      </div>
-
+        <span class="nav-section-label">Discovery</span>
+        <button type="button" id="modeForeignBtn" class="mode-tab-btn" aria-controls="foreignView">
+          <span class="workspace-nav-icon" aria-hidden="true">◎</span>
+          <span class="mode-tab-label">Foreign Targets</span>
+          <span class="mode-tab-pill nav-hidden-count" id="navForeignCountBadge"></span>
+        </button>
+        <button type="button" id="modeOpportunitiesBtn" class="mode-tab-btn" aria-controls="opportunitiesView">
+          <span class="workspace-nav-icon" aria-hidden="true">⊕</span>
+          <span class="mode-tab-label">Opportunity Radar</span>
+          <span class="mode-tab-pill nav-hidden-count" id="navOppCountBadge"></span>
+        </button>
+        <button type="button" id="modeTataTrustBtn" class="mode-tab-btn" aria-controls="tataTrustModal" aria-haspopup="dialog">
+          <span class="workspace-nav-icon" aria-hidden="true">☆</span>
+          <span class="mode-tab-label">Tata Trust</span>
+          <span class="mode-tab-pill nav-hidden-count" id="navTataTrustBadge"></span>
+        </button>
+      </nav>
+    </aside>
+    <header class="app-header">
+      <button id="workspaceMenuBtn" class="workspace-menu-btn" type="button" aria-controls="workspaceNavigation" aria-expanded="false" aria-label="Toggle workspace navigation">
+        <span aria-hidden="true">☰</span>
+      </button>
+      <div class="workspace-location"><span>Workspace</span><span aria-hidden="true">/</span><strong id="workspaceViewName">AI Autopilot</strong></div>
       <div class="header-actions">
-        <div id="smtpStatusBadge" class="status-indicator checking">
+        <label class="workspace-theme-control">
+          <span class="workspace-theme-swatch" aria-hidden="true"></span>
+          <select id="workspaceTheme" class="workspace-theme" aria-label="Color theme" title="Color theme">
+            <option value="cobalt">Cobalt</option>
+            <option value="midnight">Dark</option>
+            <option value="forest">Forest</option>
+            <option value="amazon">Amazon</option>
+            <option value="flipkart">Flipkart</option>
+            <option value="meta">Meta</option>
+            <option value="sand">Sand</option>
+          </select>
+        </label>
+        <button id="workspaceLogout" class="btn-icon workspace-logout" type="button" aria-label="Sign out" title="Sign out" hidden>↪</button>
+        <div id="smtpStatusBadge" class="status-indicator checking" role="status">
           <span class="dot"></span>
-          <span class="status-text">Checking Gmail SMTP...</span>
+          <span class="status-text">Checking Gmail…</span>
         </div>
-        <button id="recheckSmtpBtn" class="btn-icon" title="Test Gmail Connection">🔄</button>
+        <button id="recheckSmtpBtn" class="btn-icon" type="button" title="Test Gmail connection" aria-label="Test Gmail connection">↻</button>
       </div>
     </header>
 
-    <!-- AUTONOMOUS 100% HANDS-FREE VIEW -->
-    <div id="autonomousView" class="autonomous-view">
-      <!-- Autonomous Left Column: Settings & Configuration -->
-      <section class="panel auto-config-panel">
+    <main id="autonomousView" class="autonomous-view" aria-labelledby="autopilotHeading">
+      <section class="autopilot-intro">
+        <div class="autopilot-intro-copy">
+          <h1 id="autopilotHeading">AI Autopilot</h1>
+          <p>Set up automated outreach, track campaign performance, and follow up on recruiter replies.</p>
+        </div>
+        <div class="autopilot-art" aria-hidden="true"><span class="art-envelope"></span></div>
+      </section>
+        <!-- 4 Metric Cards -->
+        <div class="auto-metrics-grid">
+          <div class="auto-metric-card">
+            <div class="metric-top">
+              <span class="metric-label">Sent today</span>
+              <span class="metric-limit" id="autoDailyLimitBadge"></span>
+            </div>
+            <div class="metric-number-row">
+              <span class="metric-number" id="autoMetricSentToday">0</span>
+              <span class="metric-slash" id="autoDailySlash"></span>
+            </div>
+            <div class="metric-progress-track">
+              <div class="metric-progress-fill" id="autoDailyProgressFill" style="width: 0%;"></div>
+            </div>
+            <div class="metric-sub">Across sender accounts</div>
+          </div>
+
+          <div class="auto-metric-card">
+            <div class="metric-top">
+              <span class="metric-label">Current batch</span>
+              <span class="metric-limit" id="autoMetricBatchLimit">Target: 60</span>
+            </div>
+            <div class="metric-number-row">
+              <span class="metric-number text-accent" id="autoMetricBatchProgress">0</span>
+              <span class="metric-slash" id="autoMetricBatchSlash">/ 60</span>
+            </div>
+            <div class="metric-progress-track">
+              <div class="metric-progress-fill fill-batch" id="autoBatchProgressFill" style="width: 0%;"></div>
+            </div>
+            <div class="metric-sub" id="autoMetricBatchSub">No active batch</div>
+          </div>
+
+          <div class="auto-metric-card">
+            <div class="metric-top">
+              <span class="metric-label">SMTP accepted</span>
+              <span class="metric-limit"></span>
+            </div>
+            <div class="metric-number-row">
+              <span class="metric-number text-success" id="autoMetricLifetimeDelivered">0</span>
+            </div>
+            <div class="metric-sub">Across all batches</div>
+          </div>
+
+          <div class="auto-metric-card">
+            <div class="metric-top">
+              <span class="metric-label">Later bounced</span>
+              <span class="metric-limit"></span>
+            </div>
+            <div class="metric-number-row">
+              <span class="metric-number text-warning" id="autoMetricLifetimeFiltered">0</span>
+            </div>
+            <div class="metric-sub">From Gmail failure notices</div>
+          </div>
+        </div>
+      <section class="auto-card auto-sender-card" aria-labelledby="senderAccountsHeading">
+        <header class="auto-card-header">
+          <div>
+            <h2 id="senderAccountsHeading">Sender accounts</h2>
+            <p id="autoSenderCountBadge" aria-live="polite">Checking connected senders…</p>
+          </div>
+          <button type="button" class="btn-primary" id="addSenderBtn">+ Add sender</button>
+        </header>
+        <div class="multi-sender-list" id="autoSenderListContainer"></div>
+      </section>
+      <div class="autopilot-columns">
+      <section class="auto-config-panel" aria-labelledby="autopilotSettingsHeading">
         <div class="auto-hero-banner">
           <div class="auto-hero-header">
-            <div class="auto-hero-badge">🤖 100% HANDS-FREE</div>
-            <h2>Autonomous AI Outreach Engine</h2>
+            <h2 id="autopilotSettingsHeading">Campaign setup</h2>
           </div>
           <p class="auto-hero-desc">
-            Automatically finds verified tech HR contacts in <strong>Mumbai & Remote India</strong>, dispatches safe batches of <strong>60 emails</strong> with 8-14s human pacing, rests for <strong>12 minutes</strong>, and caps safely at <strong>400 sends/day</strong>.
+            Set your audience, schedule, and resume.
           </p>
-        </div>
-
-        <!-- Recruiter Response Alert Banner -->
-        <div class="auto-response-alert-banner" id="autoResponseAlertBanner">
-          <div class="alert-banner-left">
-            <span class="alert-banner-icon">🎯</span>
-            <div class="alert-banner-text">
-              <strong id="autoAlertTitle">Recruiter Responses Detected!</strong>
-              <p id="autoAlertSub">Active HR replies found from Acko, DigiChefs, Myntmore, Kwebmaker & more.</p>
-            </div>
-          </div>
-          <button type="button" class="btn-micro btn-accent" id="autoGoToInboxBtn">View Inquiries ➔</button>
         </div>
 
         <!-- Resume Attachment Card -->
         <div class="auto-card">
           <div class="auto-card-header">
-            <h3>1. Active Resume Attachment</h3>
-            <span class="badge-success" id="autoResumeStatusBadge">✅ Ready</span>
+            <h3>Resume attachment</h3>
+            <span class="badge-success" id="autoResumeStatusBadge"></span>
           </div>
           <div class="auto-resume-box">
             <div class="auto-resume-info">
-              <span class="auto-resume-icon">📑</span>
+              <span class="auto-resume-icon">PDF</span>
               <div>
-                <strong id="autoResumeNameDisplay">Ketan_Resume.pdf</strong>
-                <div class="auto-resume-sub" id="autoResumeSizeDisplay">Pre-loaded from workspace root (705 KB)</div>
+                <strong id="autoResumeNameDisplay">Checking for a resume…</strong>
+                <div class="auto-resume-sub" id="autoResumeSizeDisplay"></div>
               </div>
             </div>
-            <button type="button" class="btn-tiny btn-subtle" id="autoChangeResumeBtn">📤 Upload Different Resume</button>
+            <button type="button" class="btn-tiny btn-subtle" id="autoChangeResumeBtn">Replace</button>
             <input type="file" id="autoResumeFileInput" accept=".pdf,application/pdf" hidden>
           </div>
         </div>
@@ -98,23 +191,23 @@
         <!-- Autonomous Engine Parameters -->
         <div class="auto-card">
           <div class="auto-card-header">
-            <h3>2. Outreach Engine Controls</h3>
-            <span class="badge-accent">Automated</span>
+            <h3>Audience and schedule</h3>
+
           </div>
 
           <div class="auto-controls-grid">
             <div class="auto-control-field">
-              <label for="autoLocationSelect">Target Directory & Location:</label>
+              <label for="autoLocationSelect">Audience</label>
               <select id="autoLocationSelect" class="auto-select">
-                <option value="all" selected>🏢 Mumbai & Remote Tech Startups (Recommended)</option>
-                <option value="mumbai">📍 Mumbai Tech Startups & Scaleups Only</option>
-                <option value="remote">🌐 Remote India Tech Startups Only</option>
+                <option value="all" selected>Mumbai and Remote India</option>
+                <option value="mumbai">Mumbai</option>
+                <option value="remote">Remote India</option>
               </select>
             </div>
 
             <div class="auto-controls-row">
               <div class="auto-control-field">
-                <label for="autoBatchSizeInput">Batch Size:</label>
+                <label for="autoBatchSizeInput">Batch size</label>
                 <div class="input-with-suffix">
                   <input type="number" id="autoBatchSizeInput" value="60" min="5" max="100">
                   <span class="input-suffix">emails / batch</span>
@@ -122,107 +215,27 @@
               </div>
 
               <div class="auto-control-field">
-                <label for="autoPauseMinutesSelect">Cooldown Break:</label>
+                <label for="autoPauseMinutesSelect">Cooldown</label>
                 <select id="autoPauseMinutesSelect" class="auto-select">
-                  <option value="6" selected>6 minutes (Quick Break - Ketan's Choice)</option>
+                  <option value="0" selected>No cooldown</option>
+                  <option value="1">1 minute</option>
+                  <option value="3">3 minutes</option>
                   <option value="5">5 minutes</option>
+                  <option value="6">6 minutes</option>
                   <option value="10">10 minutes</option>
-                  <option value="12">12 minutes</option>
-                  <option value="15">15 minutes</option>
-                  <option value="1">1 minute (Quick Test)</option>
                 </select>
               </div>
             </div>
 
-            <!-- Built-In Safety Guarantees -->
-            <div class="auto-safety-box">
-              <div class="safety-item">
-                <span class="safety-icon">🛡️</span>
-                <span><strong>400 Emails/Day Multi-Sender Cap:</strong> 100/day across active accounts to preserve Gmail health.</span>
-              </div>
-              <div class="safety-item">
-                <span class="safety-icon">⏱️</span>
-                <span><strong>8–14s Human Pacing:</strong> Simulates human manual sending with zero spam flags.</span>
-              </div>
-              <div class="safety-item">
-                <span class="safety-icon">⚡</span>
-                <span><strong>Zero-Bounce Protection:</strong> DNS MX + mailbox pre-flight check before every dispatch.</span>
-              </div>
-            </div>
-          </div>
-        </div>
-
-        <!-- Active Senders Multi-Account Card -->
-        <div class="auto-card auto-sender-card">
-          <div class="auto-card-header">
-            <h3>👥 Active Sender Accounts (Multi-Inbox Rotation)</h3>
-            <span class="badge-success" id="autoSenderCountBadge">Active</span>
-          </div>
-          <div class="multi-sender-list" id="autoSenderListContainer">
-            <div class="sender-account-row">
-              <div class="sender-row-top">
-                <div class="sender-acc-left">
-                  <span class="sender-dot dot-online"></span>
-                  <strong class="sender-email">Sender Account 1</strong>
-                </div>
-                <span class="sender-label-badge">Sender 1</span>
-              </div>
-              <div class="sender-row-meta">
-                <span class="quota-text" id="quota-tiwari">Today: <strong id="quotaVal-tiwari">0</strong> / 100</span>
-                <span class="sender-health-tag">🟢 Verified · 0 Bounces</span>
-              </div>
-            </div>
-            <div class="sender-account-row">
-              <div class="sender-row-top">
-                <div class="sender-acc-left">
-                  <span class="sender-dot dot-online"></span>
-                  <strong class="sender-email">Sender Account 2</strong>
-                </div>
-                <span class="sender-label-badge">Sender 2</span>
-              </div>
-              <div class="sender-row-meta">
-                <span class="quota-text" id="quota-creative">Today: <strong id="quotaVal-creative">0</strong> / 100</span>
-                <span class="sender-health-tag">🟢 Verified · 0 Bounces</span>
-              </div>
-            </div>
-            <div class="sender-account-row">
-              <div class="sender-row-top">
-                <div class="sender-acc-left">
-                  <span class="sender-dot dot-online"></span>
-                  <strong class="sender-email">Sender Account 3</strong>
-                </div>
-                <span class="sender-label-badge">Sender 3</span>
-              </div>
-              <div class="sender-row-meta">
-                <span class="quota-text" id="quota-devil">Today: <strong id="quotaVal-devil">0</strong> / 100</span>
-                <span class="sender-health-tag">🟢 Verified · 0 Bounces</span>
-              </div>
-            </div>
-            <div class="sender-account-row">
-              <div class="sender-row-top">
-                <div class="sender-acc-left">
-                  <span class="sender-dot dot-online"></span>
-                  <strong class="sender-email">Sender Account 4</strong>
-                </div>
-                <span class="sender-label-badge badge-sender4">Sender 4</span>
-              </div>
-              <div class="sender-row-meta">
-                <span class="quota-text" id="quota-ketan181">Today: <strong id="quotaVal-ketan181">0</strong> / 100</span>
-                <span class="sender-health-tag">🟢 Verified · 0 Bounces</span>
-              </div>
-            </div>
           </div>
         </div>
 
         <!-- Email Pitch & Personalization Preview (Collapsible) -->
         <div class="auto-card auto-card-collapsible">
-          <div class="auto-card-header clickable" id="autoTogglePitchBtn">
-            <h3>4. Cover Message & Template</h3>
-            <div class="header-right">
-              <span class="auto-card-summary">Application: Software Engineering & AI Intern</span>
-              <span class="accordion-arrow" id="autoPitchArrow">▼</span>
-            </div>
-          </div>
+          <button type="button" class="auto-card-header clickable" id="autoTogglePitchBtn" aria-expanded="false" aria-controls="autoPitchBody">
+            <span>Message template</span>
+            <span class="accordion-arrow" id="autoPitchArrow" aria-hidden="true">⌄</span>
+          </button>
           <div class="auto-collapsible-body hidden" id="autoPitchBody">
             <div class="form-group">
               <label for="autoSenderName">Sender Full Name:</label>
@@ -230,7 +243,7 @@
             </div>
             <div class="form-group">
               <label for="autoSubject">Subject Line:</label>
-              <input type="text" id="autoSubject" value="Application: Software Engineering & AI Intern - Ketan Tiwari - {{company}}">
+              <input type="text" id="autoSubject" value="Software & AI Intern - Ketan Tiwari - {{company}}">
             </div>
             <div class="form-group">
               <label for="autoMessage">Message Body:</label>
@@ -238,9 +251,9 @@
 
 I hope you are doing well.
 
-I am writing to inquire about Software Engineering and AI Internship opportunities at {{company}}.
+I am writing to express my strong interest in Software Engineering, Full-Stack, and AI Internship opportunities at {{company}}, with the goal of converting into a full-time role.
 
-I am a Full-Stack & Generative AI Engineer with hands-on experience building production-ready LLM/RAG pipelines, autonomous agentic workflows, scalable backend APIs, and modern web applications. I am keen to join {{company}} as an engineering intern to contribute directly to impactful projects and learn from your talented engineering team.
+I am a Full-Stack & Generative AI Engineer with hands-on experience building production-ready LLM/RAG pipelines, autonomous agentic workflows, scalable backend APIs, and modern web applications with React and Node.js. I am eager to contribute directly to impactful projects and learn from your talented engineering team.
 
 Please find my resume attached for your review. I would welcome the opportunity for a brief conversation to discuss how I can add value to your team.
 
@@ -259,31 +272,26 @@ Ketan Tiwari
             <label class="dry-run-toggle-label" for="autoDryRunCheckbox">
               <input type="checkbox" id="autoDryRunCheckbox">
               <span class="dry-run-checkbox-box"></span>
-              <span class="dry-run-text">🧪 <strong>Dry-Run Mode:</strong> Simulate validation & dispatch workflow without sending real emails</span>
+              <span class="dry-run-text"><strong>Dry run</strong><small>Simulate sending without emailing anyone.</small></span>
             </label>
           </div>
           <button type="button" id="startAutonomousBtn" class="btn-primary btn-auto-launch">
-            <span class="launch-icon">🚀</span>
-            <span id="startAutonomousBtnLabel">Start 100% Autonomous Outreach</span>
+            <span class="launch-icon" aria-hidden="true">▷</span>
+            <span id="startAutonomousBtnLabel">Start campaign</span>
           </button>
-          <p class="auto-launch-note">
-            💡 <strong>Zero permissions needed:</strong> System runs continuously, dispatches 60 emails with 8-14s human delays, takes a 12-minute break, and auto-repeats safely up to your 400 emails/day cap!
-          </p>
+
         </div>
       </section>
 
       <!-- Autonomous Right Column: Mission Control & Live Stream -->
-      <section class="panel auto-monitor-panel">
+      <section class="auto-monitor-panel" aria-labelledby="activityHeading">
         <div class="panel-header">
-          <h2>Autonomous Mission Control</h2>
-          <span class="badge-accent">Live Dashboard</span>
-        </div>
-
+          <h2 id="activityHeading">Campaign activity</h2>
         <!-- Status & Master Actions Bar -->
         <div class="auto-status-bar">
           <div class="auto-status-badge idle" id="autoStatusBadge">
             <span class="pulse-dot"></span>
-            <span id="autoStatusText">Ready / Idle</span>
+            <span id="autoStatusText">Idle</span>
           </div>
 
           <div class="auto-actions-row">
@@ -292,10 +300,11 @@ Ketan Tiwari
             <button type="button" id="stopAutonomousBtn" class="btn-tiny btn-danger hidden">⏹️ Stop Engine</button>
           </div>
         </div>
+        </div>
 
         <!-- Glowing Countdown Clock (Visible during cooldown break) -->
         <div class="auto-clock-card hidden" id="autoClockCard">
-          <div class="auto-clock-badge">☕ 12-MINUTE COOLDOWN ACTIVE</div>
+          <div class="auto-clock-badge" id="autoClockBadge">☕ COOLDOWN ACTIVE</div>
           <div class="auto-clock-timer" id="autoClockTimer">11:59</div>
           <div class="auto-clock-label">Taking Cooldown Pause Between Batches</div>
           <p class="auto-clock-sub" id="autoClockSub">
@@ -303,27 +312,27 @@ Ketan Tiwari
           </p>
         </div>
 
-        <!-- Dual Stream Quota Hub (250 Indian Startups + 150 Foreign HRs) -->
+        <!-- Dual Stream Quota Hub (350 Indian Startups + 50 Foreign HRs) -->
         <div class="dual-stream-banner">
           <div class="dual-stream-card dual-card-india">
             <div class="dual-card-header">
               <div class="dual-tag-wrap">
                 <span class="stream-flag">🇮🇳</span>
-                <span class="stream-title">Indian Tech Startups & Scaleups</span>
+                <span class="stream-title">India</span>
               </div>
-              <span class="stream-badge stream-badge-india" id="autoIndiaLimitBadge">Daily Goal: 250</span>
+              <span class="stream-badge stream-badge-india" id="autoIndiaLimitBadge">Daily Goal: 350</span>
             </div>
             <div class="stream-count-row">
               <span class="stream-big-num text-india" id="autoMetricIndiaSent">0</span>
-              <span class="stream-slash" id="autoIndiaSlash">/ 250 sent</span>
+              <span class="stream-slash" id="autoIndiaSlash">/ 350 sent</span>
               <span class="stream-pct-badge badge-india-pct" id="autoIndiaPct">0%</span>
             </div>
             <div class="stream-progress-track">
               <div class="stream-progress-fill fill-india" id="autoIndiaProgressFill" style="width: 0%;"></div>
             </div>
             <div class="stream-footer-meta">
-              <span>📍 Mumbai, Bengaluru, Pune & Remote India</span>
-              <span id="autoIndiaRemaining" class="meta-remaining">250 remaining</span>
+              <span>Domestic outreach</span>
+              <span id="autoIndiaRemaining" class="meta-remaining">350 remaining</span>
             </div>
           </div>
 
@@ -331,78 +340,35 @@ Ketan Tiwari
             <div class="dual-card-header">
               <div class="dual-tag-wrap">
                 <span class="stream-flag">🌍</span>
-                <span class="stream-title">Global & Foreign Tech HRs</span>
+                <span class="stream-title">International</span>
               </div>
-              <span class="stream-badge stream-badge-foreign" id="autoForeignLimitBadge">Daily Goal: 150</span>
+              <span class="stream-badge stream-badge-foreign" id="autoForeignLimitBadge">Daily Goal: 50</span>
             </div>
             <div class="stream-count-row">
               <span class="stream-big-num text-foreign" id="autoMetricForeignSent">0</span>
-              <span class="stream-slash" id="autoForeignSlash">/ 150 sent</span>
+              <span class="stream-slash" id="autoForeignSlash">/ 50 sent</span>
               <span class="stream-pct-badge badge-foreign-pct" id="autoForeignPct">0%</span>
             </div>
             <div class="stream-progress-track">
               <div class="stream-progress-fill fill-foreign" id="autoForeignProgressFill" style="width: 0%;"></div>
             </div>
             <div class="stream-footer-meta">
-              <span>🌐 US Tech Hubs, UK, Europe, Canada & Global YC</span>
-              <span id="autoForeignRemaining" class="meta-remaining">150 remaining</span>
+              <span>International outreach</span>
+              <span id="autoForeignRemaining" class="meta-remaining">50 remaining</span>
             </div>
           </div>
         </div>
 
-        <!-- 4 Metric Cards -->
-        <div class="auto-metrics-grid">
-          <div class="auto-metric-card">
-            <div class="metric-top">
-              <span class="metric-label">Total Daily Safe Cap</span>
-              <span class="metric-limit" id="autoDailyLimitBadge">400 Max</span>
+        <!-- Recruiter Response Alert Banner -->
+        <div class="auto-response-alert-banner" id="autoResponseAlertBanner">
+          <div class="alert-banner-left">
+            <span class="alert-banner-icon">↗</span>
+            <div class="alert-banner-text">
+              <strong id="autoAlertTitle">Recruiter replies</strong>
+              <p id="autoAlertSub">Review replies in Inbox Radar.</p>
             </div>
-            <div class="metric-number-row">
-              <span class="metric-number" id="autoMetricSentToday">0</span>
-              <span class="metric-slash" id="autoDailySlash">/ 400</span>
-            </div>
-            <div class="metric-progress-track">
-              <div class="metric-progress-fill" id="autoDailyProgressFill" style="width: 0%;"></div>
-            </div>
-            <div class="metric-sub">Across 4 sender inboxes (100 each)</div>
           </div>
-
-          <div class="auto-metric-card">
-            <div class="metric-top">
-              <span class="metric-label">Current Batch Progress</span>
-              <span class="metric-limit" id="autoMetricBatchLimit">Target: 60</span>
-            </div>
-            <div class="metric-number-row">
-              <span class="metric-number text-accent" id="autoMetricBatchProgress">0</span>
-              <span class="metric-slash" id="autoMetricBatchSlash">/ 60</span>
-            </div>
-            <div class="metric-progress-track">
-              <div class="metric-progress-fill fill-batch" id="autoBatchProgressFill" style="width: 0%;"></div>
-            </div>
-            <div class="metric-sub" id="autoMetricBatchSub">Batch 0 · ~38 🇮🇳 / ~22 🌍</div>
-          </div>
-
-          <div class="auto-metric-card">
-            <div class="metric-top">
-              <span class="metric-label">Lifetime Delivered</span>
-              <span class="metric-limit">Clean Inboxes</span>
-            </div>
-            <div class="metric-number-row">
-              <span class="metric-number text-success" id="autoMetricLifetimeDelivered">0</span>
-            </div>
-            <div class="metric-sub">Across all batches</div>
-          </div>
-
-          <div class="auto-metric-card">
-            <div class="metric-top">
-              <span class="metric-label">Bounces Prevented</span>
-              <span class="metric-limit">Pre-Flight Blocked</span>
-            </div>
-            <div class="metric-number-row">
-              <span class="metric-number text-warning" id="autoMetricLifetimeFiltered">0</span>
-            </div>
-            <div class="metric-sub">Protected Gmail health</div>
-          </div>
+          <button type="button" class="btn-micro btn-accent" id="autoGoToInboxBtn">Open inbox →</button>
         </div>
 
         <!-- Deliverability & RFC 5321 Validation Radar Deck -->
@@ -410,10 +376,10 @@ Ketan Tiwari
           <div class="validation-radar-header">
             <div class="radar-title-wrap">
               <span class="radar-pulse-dot"></span>
-              <strong>RFC 5321 Validation & Deliverability Radar</strong>
-              <span class="radar-tag">Live Engine Audit</span>
+              <strong>Recipient validation</strong>
+
             </div>
-            <button type="button" class="btn-micro" id="refreshValidationStatsBtn">🔄 Refresh Stats</button>
+            <button type="button" class="btn-micro" id="refreshValidationStatsBtn">Refresh</button>
           </div>
           <div class="validation-stats-grid">
             <div class="vstat-item vstat-valid">
@@ -449,30 +415,35 @@ Ketan Tiwari
           <div class="auto-terminal-header">
             <div class="terminal-title-wrap">
               <span class="terminal-dot"></span>
-              <strong>Live Activity Stream</strong>
-              <span class="terminal-tag">Real-Time Engine Logs</span>
+              <strong>Activity log</strong>
+
             </div>
             <div class="terminal-controls">
               <label class="terminal-autoscroll-label">
-                <input type="checkbox" id="autoTerminalScrollCheck" checked> Auto-Scroll
+                <input type="checkbox" id="autoTerminalScrollCheck" checked> Auto-scroll
               </label>
               <button type="button" class="btn-micro" id="clearAutoTerminalBtn">Clear</button>
             </div>
           </div>
           <div class="auto-terminal-body" id="autoTerminalBody">
-            <div class="terminal-line terminal-dim">[SYSTEM READY] Autonomous outreach engine standing by. Click 'Start Autonomous Outreach' to begin.</div>
+            <div class="terminal-line terminal-dim">Campaign events will appear here.</div>
           </div>
         </div>
       </section>
-    </div>
+      </div>
+    </main>
+
 
     <!-- MANUAL / CUSTOM PDF WORKSPACE GRID (Toggled via Header Nav) -->
-    <main class="workspace-grid hidden" id="manualWorkspaceGrid">
+    <main class="workspace-grid manual-workspace manual-grid hidden" id="manualWorkspaceGrid" aria-labelledby="manualWorkspaceHeading">
+      <div class="workspace-page-heading">
+        <h1 id="manualWorkspaceHeading">PDF Campaign</h1>
+        <p>Import a recruiter list, compose your message, and review your recipients before sending.</p>
+      </div>
       <!-- LEFT COLUMN: Campaign Configuration -->
       <section class="panel composer-panel">
         <div class="panel-header">
-          <h2>1. Sender & Message Details</h2>
-          <span class="badge-accent">Step 1</span>
+          <h2>Sender and message</h2>
         </div>
 
         <div class="form-group">
@@ -534,7 +505,7 @@ Ketan Tiwari
               <button type="button" class="pill-btn" data-insert="subject" data-val="{{company}}">+ Company</button>
             </div>
           </div>
-          <input type="text" id="emailSubject" value="Application: Software Engineering & AI Intern - Ketan Tiwari - {{company}}">
+          <input type="text" id="emailSubject" value="Software & AI Intern - Ketan Tiwari - {{company}}">
         </div>
 
         <!-- Message Body -->
@@ -551,9 +522,9 @@ Ketan Tiwari
 
 I hope you are doing well.
 
-I am writing to inquire about Software Engineering and AI Internship opportunities at {{company}}.
+I am writing to express my strong interest in Software Engineering, Full-Stack, and AI Internship opportunities at {{company}}, with the goal of converting into a full-time role.
 
-I am a Full-Stack & Generative AI Engineer with hands-on experience building production-ready LLM/RAG pipelines, autonomous agentic workflows, scalable backend APIs, and modern web applications. I am keen to join {{company}} as an engineering intern to contribute directly to impactful projects and learn from your talented engineering team.
+I am a Full-Stack & Generative AI Engineer with hands-on experience building production-ready LLM/RAG pipelines, autonomous agentic workflows, scalable backend APIs, and modern web applications with React and Node.js. I am eager to contribute directly to impactful projects and learn from your talented engineering team.
 
 Please find my resume attached for your review. I would welcome the opportunity for a brief conversation to discuss how I can add value to your team.
 
@@ -568,27 +539,27 @@ Ketan Tiwari
             <div class="live-preview-header">
               <div class="preview-header-left">
                 <span class="preview-badge-dot"></span>
-                <span class="preview-header-title">Live Preview: HR ko email kaisa dikhega</span>
+                <span class="preview-header-title">Email preview</span>
               </div>
-              <span class="preview-sample-tag" id="previewSampleTag">Sample: Akanksha Puri (Sourcefuse)</span>
+              <span class="preview-sample-tag" id="previewSampleTag">Sample: Jordan Lee (Example Company)</span>
             </div>
             <div class="live-preview-card">
               <div class="preview-row">
                 <span class="preview-key">To:</span>
-                <span class="preview-val" id="previewRecipient">Akanksha Puri &lt;akanksha.puri@sourcefuse.com&gt;</span>
+                <span class="preview-val" id="previewRecipient">Jordan Lee &lt;recruiter@example.test&gt;</span>
               </div>
               <div class="preview-row">
                 <span class="preview-key">Subject:</span>
-                <span class="preview-val preview-sub-val" id="previewSubject">Application: Software Engineering & AI Intern - Ketan Tiwari - Sourcefuse</span>
+                <span class="preview-val preview-sub-val" id="previewSubject">Software & AI Intern - Ketan Tiwari - Example Company</span>
               </div>
               <div class="preview-divider"></div>
-              <div class="preview-body" id="previewBody">Dear Akanksha Puri,
+              <div class="preview-body" id="previewBody">Dear Jordan Lee,
 
 I hope you are doing well.
 
-I am writing to inquire about Software Engineering and AI Internship opportunities at Sourcefuse.
+I am writing to express my strong interest in Software Engineering, Full-Stack, and AI Internship opportunities at Example Company, with the goal of converting into a full-time role.
 
-I am a Full-Stack & Generative AI Engineer with hands-on experience building production-ready LLM/RAG pipelines, autonomous agentic workflows, scalable backend APIs, and modern web applications. I am keen to join Sourcefuse as an engineering intern to contribute directly to impactful projects and learn from your talented engineering team.
+I am a Full-Stack & Generative AI Engineer with hands-on experience building production-ready LLM/RAG pipelines, autonomous agentic workflows, scalable backend APIs, and modern web applications with React and Node.js. I am eager to contribute directly to impactful projects and learn from your talented engineering team.
 
 Please find my resume attached for your review. I would welcome the opportunity for a brief conversation to discuss how I can add value to your team.
 
@@ -642,7 +613,7 @@ Ketan Tiwari
           <div class="action-row">
             <button id="startCampaignBtn" class="btn-primary">
               <span class="btn-icon-text">🚀</span>
-              <span id="campaignBtnLabel">Start Autopilot Campaign (50 / 30m)</span>
+              <span id="campaignBtnLabel">Review campaign</span>
             </button>
           </div>
 
@@ -669,7 +640,7 @@ Ketan Tiwari
             <div class="autopilot-metric-bar">
               <div class="metric-item">
                 <span class="metric-val" id="metricSent">0</span>
-                <span class="metric-lbl">Delivered</span>
+                <span class="metric-lbl">SMTP accepted</span>
               </div>
               <div class="metric-item">
                 <span class="metric-val" id="metricRemaining">0</span>
@@ -691,8 +662,7 @@ Ketan Tiwari
       <!-- RIGHT COLUMN: HR Recipients & Batch Manager -->
       <section class="panel recipients-panel">
         <div class="panel-header">
-          <h2>2. HR Email Contacts & List</h2>
-          <span class="badge-accent">Step 2</span>
+          <h2>Recruiter contacts</h2>
         </div>
 
         <!-- ALWAYS-VISIBLE PROMINENT HR PDF UPLOAD BANNER -->
@@ -715,7 +685,7 @@ Ketan Tiwari
         <!-- Tabs: Active HR List / Document Vault / Manual Raw Emails -->
         <div class="tabs-nav">
           <button class="tab-btn active" data-tab="extractedTab">📋 Active HR List (<span id="savedCountBadge">0</span> Remaining)</button>
-          <button class="tab-btn" data-tab="vaultTab">📁 Document Vault (<span id="vaultTotalBadge">0</span> Delivered)</button>
+          <button class="tab-btn" data-tab="vaultTab">📁 Document Vault (<span id="vaultTotalBadge">0</span> accepted)</button>
           <button class="tab-btn" data-tab="manualTab">✍️ Manual Raw Emails</button>
         </div>
 
@@ -737,7 +707,7 @@ Ketan Tiwari
 
           <div class="quota-warning-banner">
             <span class="warn-icon">🛡️</span>
-            <span>Gmail personal sending limit is <strong>500 emails / 24h</strong>. Autopilot is running with <strong>50 emails / batch</strong> and <strong>4–8s delay</strong> with DNS/SMTP pre-checks to keep your account safe.</span>
+            <span>Review the selected recipients before starting your campaign.</span>
           </div>
 
           <!-- Contact Status Filter Chips (Default: In Queue Remaining) -->
@@ -751,7 +721,7 @@ Ketan Tiwari
               <span class="chip-badge" id="chipSentCount">0</span>
             </button>
             <button type="button" class="filter-chip chip-skipped" data-status-filter="skipped" id="filterSkippedBtn">
-              <span>🚫 Skipped (Deactivated)</span>
+              <span>Failed / bounced</span>
               <span class="chip-badge" id="chipSkippedCount">0</span>
             </button>
             <button type="button" class="filter-chip" data-status-filter="all" id="filterAllBtn">
@@ -838,12 +808,12 @@ Ketan Tiwari
             <div class="vault-header-banner">
               <div class="vault-header-text">
                 <h3>📁 Source Document Vault</h3>
-                <p>All successfully delivered HR outreach organized by their original PDF source. Past deliveries are permanently retained here even if you reset the active campaign queue.</p>
+                <p>SMTP-accepted messages without a recorded bounce, grouped by their original PDF source.</p>
               </div>
               <div class="vault-stats-summary">
                 <div class="vault-stat-box">
                   <span class="v-num" id="vaultTotalDelivered">0</span>
-                  <span class="v-lbl">Delivered HRs</span>
+                  <span class="v-lbl">Accepted sends</span>
                 </div>
                 <div class="vault-stat-box">
                   <span class="v-num" id="vaultTotalDocs">0</span>
@@ -899,166 +869,207 @@ Ketan Tiwari
 
     <!-- 📬 INBOX RESPONSE RADAR VIEW (Toggled via Header Nav) -->
     <div id="inboxView" class="inbox-view hidden">
-      <!-- Top Hero / Stats Banner -->
-      <section class="panel inbox-hero-panel">
-        <div class="inbox-hero-header">
-          <div>
-            <div class="inbox-badge">📬 INBOX RADAR & CLASSIFIER</div>
-            <h2>Recruiter Response Intelligence</h2>
-            <p class="inbox-desc">
-              Bounces, delivery failures, and marketing newsletters are automatically filtered out. Responses are strictly divided into 
-              <strong>🎯 Genuine HR Inquiries</strong> (interviews, assessments, CTC requests) and <strong>🤖 Automated Bot Auto-Replies</strong>.
-            </p>
+      <div class="inbox-enterprise-shell">
+
+        <!-- Top Enterprise Header Bar -->
+        <header class="inbox-topbar">
+          <div class="inbox-topbar-brand">
+            <h2 class="inbox-brand-title">Inbox Radar</h2>
+            <span class="inbox-last-synced-chip" id="inboxLastSyncedLabel">Loading saved messages…</span>
           </div>
-          <div class="inbox-actions-wrap">
+
+          <div class="inbox-topbar-controls">
             <div class="auto-sync-status-box" id="autoSyncStatusBox">
               <div class="auto-sync-status-row">
                 <span class="auto-sync-indicator dot-active" id="autoSyncDot"></span>
-                <span class="auto-sync-title">Auto-Sync (5 Min):</span>
+                <span class="auto-sync-title">Auto-Sync:</span>
                 <span class="auto-sync-status-text" id="autoSyncStateText">ACTIVE</span>
               </div>
               <div class="auto-sync-countdown" id="autoSyncCountdownLabel">Next sync in: <strong>05:00</strong></div>
             </div>
-            <div class="inbox-btn-row">
-              <button type="button" class="btn-subtle btn-auto-sync-toggle" id="toggleAutoSyncBtn" title="Toggle 5-minute background auto-sync">
-                <span id="toggleAutoSyncBtnText">⏸️ Pause Auto-Sync</span>
-              </button>
-              <button type="button" class="btn-primary btn-sync-inbox" id="syncInboxBtn">
-                <span id="syncInboxBtnText">🔄 Sync All 4 Now</span>
-              </button>
-            </div>
-            <div class="inbox-last-synced" id="inboxLastSyncedLabel">Last Synced: Checking...</div>
+
+            <button type="button" class="btn-enterprise-subtle" id="toggleAutoSyncBtn" title="Toggle 5-minute background auto-sync">
+              <span id="toggleAutoSyncBtnText">Pause Auto-Sync</span>
+            </button>
+
+            <button type="button" class="btn-enterprise-primary" id="syncInboxBtn">
+              <span id="syncInboxBtnText">Sync Mailboxes</span>
+            </button>
           </div>
+        </header>
+        <p id="inboxSyncNotice" class="inbox-sync-notice" role="status" hidden></p>
+
+        <!-- 3-Pane Enterprise Layout -->
+        <div class="inbox-split-layout">
+
+          <!-- PANE 1: Left Navigation Sidebar -->
+          <aside class="inbox-sidebar-pane">
+            <!-- Views Section -->
+            <div class="sidebar-section">
+              <div class="sidebar-heading">Views</div>
+              <nav class="sidebar-nav">
+                <button type="button" class="sidebar-nav-item active" id="tabNavAll">
+                  <span class="sidebar-dot dot-all-views"></span>
+                  <span class="sidebar-nav-label">All</span>
+                  <span class="sidebar-nav-badge" id="countBadgeAll">0</span>
+                </button>
+                <button type="button" class="sidebar-nav-item item-genuine" id="tabNavGenuine">
+                  <span class="sidebar-dot dot-genuine"></span>
+                  <span class="sidebar-nav-label">Recruiter replies</span>
+                  <span class="sidebar-nav-badge badge-genuine" id="countBadgeGenuine">0</span>
+                </button>
+                <button type="button" class="sidebar-nav-item item-auto" id="tabNavAutomated">
+                  <span class="sidebar-dot dot-auto"></span>
+                  <span class="sidebar-nav-label">Auto-Replies</span>
+                  <span class="sidebar-nav-badge badge-auto" id="countBadgeAutomated">0</span>
+                </button>
+              </nav>
+            </div>
+
+            <!-- Sender Accounts Filter Section -->
+            <div class="sidebar-section">
+              <div class="sidebar-heading">Mailboxes</div>
+              <div class="account-pills-vertical" id="inboxAccountPills">
+                <button type="button" class="account-pill-btn active" data-account="all">
+                  <span class="pill-badge-dot dot-all"></span>
+                  <span class="pill-text">All mailboxes</span>
+                  <span class="pill-counter" id="pillCountAll">0</span>
+                </button>
+              </div>
+            </div>
+
+            <!-- Metric Summary Cards -->
+            <div class="sidebar-section sidebar-stats-section" hidden>
+              <div class="sidebar-heading">Activity</div>
+              <div class="sidebar-stat-card active-metric" id="cardFilterGenuine" data-type="genuine">
+                <div class="sidebar-stat-indicator ind-genuine"></div>
+                <div class="sidebar-stat-info">
+                  <span class="sidebar-stat-value" id="statGenuineCount">0</span>
+                  <span class="sidebar-stat-label">Actionable HR</span>
+                </div>
+                <span class="sidebar-stat-tag tag-urgent">Urgent</span>
+              </div>
+
+              <div class="sidebar-stat-card" id="cardFilterAutomated" data-type="automated">
+                <div class="sidebar-stat-indicator ind-auto"></div>
+                <div class="sidebar-stat-info">
+                  <span class="sidebar-stat-value" id="statAutomatedCount">0</span>
+                  <span class="sidebar-stat-label">System Acks</span>
+                </div>
+              </div>
+
+              <div class="sidebar-stat-card metric-disabled">
+                <div class="sidebar-stat-indicator ind-bounces"></div>
+                <div class="sidebar-stat-info">
+                  <span class="sidebar-stat-value" id="statBouncesFiltered">0</span>
+                  <span class="sidebar-stat-label">Bounces Blocked</span>
+                </div>
+              </div>
+            </div>
+          </aside>
+
+          <!-- PANE 2: Middle Message List Pane -->
+          <section class="inbox-list-pane">
+            <!-- Search & Toolbar -->
+            <div class="list-pane-toolbar">
+              <div class="inbox-search-wrap">
+                <span class="search-lens-icon">
+                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+                </span>
+                <input type="search" id="inboxSearchInput" aria-label="Search messages" placeholder="Search messages">
+                <button type="button" id="inboxSearchClearBtn" class="inbox-search-clear-btn" title="Clear search">✕</button>
+              </div>
+              <div class="list-pane-meta">
+                <span class="inbox-list-summary" id="inboxListSummary">Showing 0 emails</span>
+              </div>
+            </div>
+
+            <!-- Scrollable Cards Feed -->
+            <div class="list-pane-scroll" id="singleListViewContainer">
+              <div id="responsesList" class="responses-list-container">
+                <div class="inbox-loading-placeholder">Loading email responses...</div>
+              </div>
+              <button type="button" id="inboxLoadMore" class="btn-secondary inbox-load-more" hidden>Show more messages</button>
+            </div>
+          </section>
+
+          <!-- PANE 3: Dedicated Reader Pane -->
+          <section class="inbox-reader-container">
+            <!-- Empty Reader Placeholder (shown when no message is selected) -->
+            <div id="inboxReaderPlaceholder" class="inbox-reader-placeholder">
+              <div class="reader-placeholder-icon">
+                <svg width="36" height="36" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect width="20" height="16" x="2" y="4" rx="2"/><path d="m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7"/></svg>
+              </div>
+              <div class="reader-placeholder-title">Select a message to read</div>
+              <div class="reader-placeholder-desc">Choose any conversation from the list to view recruiter response details, attachments, and reply directly via Gmail.</div>
+            </div>
+
+            <!-- 📖 ACTIVE EMAIL LIVE LARGE READER BOX -->
+            <div id="inboxActiveReaderPane" class="inbox-reader-pane hidden">
+              <div class="reader-pane-header">
+                <div class="reader-header-left">
+                  <button type="button" class="btn-reader-back mobile-only" id="mobileReaderBackBtn" title="Back to list">← Back</button>
+                  <span class="reader-pulse-dot"></span>
+                  <span class="reader-category-pill" id="readerCategoryPill">Genuine inquiry</span>
+                  <span class="reader-priority-pill" id="readerPriorityPill">Urgent</span>
+                  <span class="badge-tag-pill" id="readerClassificationTag">Recruiter Response</span>
+                  <span class="reader-account-badge" id="readerAccountBadge">Sender Account</span>
+                </div>
+                <div class="reader-header-right">
+                  <span class="reader-date" id="readerDate">Date</span>
+                  <button type="button" class="btn-micro" id="closeReaderPaneBtn">Close</button>
+                </div>
+              </div>
+
+              <div class="reader-meta-box">
+                <div class="reader-subject-line">
+                  <span class="reader-subj-label">Subject:</span>
+                  <strong id="readerSubject" class="reader-subject-text">Application Subject</strong>
+                </div>
+                <div class="reader-company-line">
+                  <strong id="readerCompany" class="reader-company-text">Company Name</strong>
+                  <span id="readerSender" class="reader-sender-text">• Recruiter Name &lt;recruiter@company.com&gt;</span>
+                  <span id="readerRecipient" class="reader-recipient-text"></span>
+                </div>
+              </div>
+
+              <!-- Format Switcher Bar (Plain Text vs HTML) -->
+              <div class="reader-format-toggle-bar" id="readerFormatToggleBar">
+                <button type="button" class="reader-format-btn active" id="readerShowTextBtn">Plain Text</button>
+                <button type="button" class="reader-format-btn" id="readerShowHtmlBtn">Formatted HTML</button>
+              </div>
+
+              <div class="reader-body-container" id="readerBodyContainer">
+                <div id="readerBodyText" class="reader-body-text">Loading message content...</div>
+                <div id="readerBodyHtml" class="reader-html-container hidden"></div>
+              </div>
+
+              <!-- Attachments Box -->
+              <div id="readerAttachmentsBox" class="reader-attachments-box hidden">
+                <div class="reader-att-label">Attachments (<span id="readerAttCount">0</span>):</div>
+                <div class="reader-att-list" id="readerAttList"></div>
+              </div>
+
+              <!-- Quoted Conversation History (Collapsible) -->
+              <div id="readerQuotedBox" class="reader-quoted-box hidden">
+                <button type="button" class="reader-quoted-toggle" id="readerQuotedToggle">
+                  <span>Quoted conversation</span>
+                  <span id="readerQuotedArrow">▾</span>
+                </button>
+                <div class="reader-quoted-content hidden" id="readerQuotedContent"></div>
+              </div>
+
+              <div class="reader-actions-bar">
+                <a target="_blank" rel="noopener noreferrer" class="btn-primary btn-reader-reply" id="readerReplyGmailBtn" hidden>Open in Gmail ↗</a>
+                <button type="button" class="btn-tiny btn-subtle" id="readerCopyEmailBtn">Copy Email</button>
+                <button type="button" class="btn-tiny btn-subtle" id="readerCopySubjectBtn">Copy Subject</button>
+                <button type="button" class="btn-tiny btn-secondary" id="readerCloseBottomBtn">Close</button>
+              </div>
+            </div>
+          </section>
+
         </div>
-
-        <!-- Quad-Account Filter Switcher -->
-        <div class="inbox-account-pills-bar">
-          <div class="account-pill-label">Sender Account:</div>
-          <div class="account-pills-group" id="inboxAccountPills">
-            <button type="button" class="account-pill-btn active" data-account="all">
-              <span class="pill-badge-dot dot-all"></span>
-              <span class="pill-text">All 4 Inboxes</span>
-              <span class="pill-counter" id="pillCountAll">0</span>
-            </button>
-            <button type="button" class="account-pill-btn" data-account="account1">
-              <span class="pill-badge-dot dot-acc1"></span>
-              <span class="pill-text">Sender 1</span>
-              <span class="pill-counter" id="pillCountAcc1">0</span>
-            </button>
-            <button type="button" class="account-pill-btn" data-account="account2">
-              <span class="pill-badge-dot dot-acc2"></span>
-              <span class="pill-text">Sender 2</span>
-              <span class="pill-counter" id="pillCountAcc2">0</span>
-            </button>
-            <button type="button" class="account-pill-btn" data-account="account3">
-              <span class="pill-badge-dot dot-acc3"></span>
-              <span class="pill-text">Sender 3</span>
-              <span class="pill-counter" id="pillCountAcc3">0</span>
-            </button>
-            <button type="button" class="account-pill-btn" data-account="account4">
-              <span class="pill-badge-dot dot-acc4"></span>
-              <span class="pill-text">Sender 4</span>
-              <span class="pill-counter" id="pillCountAcc4">0</span>
-            </button>
-          </div>
-        </div>
-
-        <!-- Metric Cards Grid -->
-        <div class="inbox-metrics-grid">
-          <div class="inbox-metric-card active-metric" id="cardFilterGenuine" data-type="genuine">
-            <div class="metric-icon-wrap icon-genuine">🎯</div>
-            <div class="metric-text-wrap">
-              <div class="metric-val" id="statGenuineCount">0</div>
-              <div class="metric-lbl">Genuine HR Inquiries</div>
-              <div class="metric-sub-pill pill-accent">Action Needed</div>
-            </div>
-          </div>
-
-          <div class="inbox-metric-card" id="cardFilterAutomated" data-type="automated">
-            <div class="metric-icon-wrap icon-bot">🤖</div>
-            <div class="metric-text-wrap">
-              <div class="metric-val" id="statAutomatedCount">0</div>
-              <div class="metric-lbl">Automated Auto-Replies</div>
-              <div class="metric-sub-pill pill-subtle">System Acks & Statuses</div>
-            </div>
-          </div>
-
-          <div class="inbox-metric-card metric-disabled">
-            <div class="metric-icon-wrap icon-shield">🛡️</div>
-            <div class="metric-text-wrap">
-              <div class="metric-val" id="statBouncesFiltered">0</div>
-              <div class="metric-lbl">Bounces & Failures Blocked</div>
-              <div class="metric-sub-pill pill-safe">Zero Inbox Clutter</div>
-            </div>
-          </div>
-        </div>
-      </section>
-
-      <!-- Responses Content Section -->
-      <section class="panel inbox-content-panel">
-        <!-- Filter Toolbar -->
-        <div class="inbox-toolbar">
-          <div class="inbox-nav-tabs">
-            <button type="button" class="inbox-tab-nav active" id="tabNavAll">
-              📬 All Emails (<span id="countBadgeAll">0</span>)
-            </button>
-            <button type="button" class="inbox-tab-nav" id="tabNavGenuine">
-              🎯 Genuine HR (<span id="countBadgeGenuine">0</span>)
-            </button>
-            <button type="button" class="inbox-tab-nav" id="tabNavAutomated">
-              🤖 Auto-Replies (<span id="countBadgeAutomated">0</span>)
-            </button>
-          </div>
-          <div class="inbox-search-wrap">
-            <input type="text" id="inboxSearchInput" placeholder="🔍 Search emails by company, recruiter, subject...">
-          </div>
-        </div>
-
-        <!-- 📖 ACTIVE EMAIL LIVE LARGE READER BOX ("Pura bada sa box type ek hi dikhe and main scroll kar sakay") -->
-        <div id="inboxActiveReaderPane" class="inbox-reader-pane hidden">
-          <div class="reader-pane-header">
-            <div class="reader-header-left">
-              <span class="reader-pulse-dot"></span>
-              <span class="reader-category-pill" id="readerCategoryPill">🎯 Genuine HR</span>
-              <span class="reader-priority-pill" id="readerPriorityPill">HIGH</span>
-              <span class="reader-account-badge" id="readerAccountBadge">📬 Sender Account</span>
-            </div>
-            <div class="reader-header-right">
-              <span class="reader-date" id="readerDate">Date</span>
-              <button type="button" class="btn-micro" id="closeReaderPaneBtn">✕ Close Reader</button>
-            </div>
-          </div>
-          <div class="reader-meta-box">
-            <div class="reader-subject-line">
-              <span class="reader-subj-label">Subject:</span>
-              <strong id="readerSubject" style="font-size: 16.5px; color: #ffffff;">Application Subject</strong>
-            </div>
-            <div class="reader-company-line" style="margin-top: 8px;">
-              <strong id="readerCompany" style="color: #38bdf8; font-size: 15px;">Company Name</strong>
-              <span id="readerSender" style="color: #cbd5e1;">• Recruiter Name &lt;recruiter@company.com&gt;</span>
-            </div>
-          </div>
-          <div class="reader-body-container" id="readerBodyContainer">
-            <div id="readerBodyText" class="reader-body-text">Loading message content...</div>
-          </div>
-          <div class="reader-actions-bar">
-            <a href="#" target="_blank" class="btn-primary btn-reader-reply" id="readerReplyGmailBtn">📨 Reply in Gmail ↗</a>
-            <button type="button" class="btn-tiny btn-subtle" id="readerCopyEmailBtn">📋 Copy Recruiter Email</button>
-            <button type="button" class="btn-tiny btn-subtle" id="readerCopySubjectBtn">📋 Copy Subject</button>
-            <button type="button" class="btn-tiny btn-secondary" id="readerCloseBottomBtn">✕ Close Reader</button>
-          </div>
-        </div>
-
-        <!-- CLEAN UNIFIED EMAIL LIST ("Sirf email dikha") -->
-        <div id="singleListViewContainer" class="inbox-email-list-wrapper">
-          <div class="inbox-list-header-bar" style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; padding: 0 4px;">
-            <span class="inbox-list-summary" id="inboxListSummary" style="font-size: 12.5px; color: #94a3b8; font-weight: 500;">Showing 0 emails</span>
-          </div>
-          <div id="responsesList" class="responses-list-container">
-            <div class="inbox-loading-placeholder">Loading email responses...</div>
-          </div>
-        </div>
-      </section>
+      </div>
     </div>
 
     <!-- 🧹 INBOX GHOST & BOUNCE PURGE VIEW (Clean "Address Not Found" / Mail Subsystem) -->
@@ -1075,16 +1086,16 @@ Ketan Tiwari
                 </div>
                 <div class="auto-purge-live-ticker" id="autoPurgeLiveTicker">
                   <span class="pulse-dot-green"></span>
-                  <span>⚡ Auto-Sweeper Active · Next sweep in: <strong id="ghostSweeperTimer" style="color: #38bdf8; font-family: var(--font-mono);">05:00</strong></span>
+                  <span>⚡ Auto-Sweeper Active · Next sweep in: <strong id="ghostSweeperTimer" style="color: #38bdf8; font-family: var(--font-mono);">00:30</strong></span>
                 </div>
               </div>
-              <h2>Inbox Ghost & Bidirectional Sent Cleaner</h2>
+              <h2>Bounce cleanup</h2>
               <p class="bounces-desc">
                 Permanently sweeps out <strong>"Address not found"</strong>, <strong>"Mail Delivery Subsystem"</strong>, dead domains, and <strong>550 User Unknown</strong> rejection notices from your INBOX <strong>AND</strong> removes original outgoing emails from Gmail Sent Mail. Zero "This reply to this message was deleted" threads left in your Gmail!
               </p>
               <div class="auto-clean-guarantee-note" style="margin-top: 8px; font-size: 12px; color: #34d399; font-weight: 500; display: flex; align-items: center; gap: 6px;">
                 <span>✨</span>
-                <span><strong>100% Fully Autonomous:</strong> Cleaner runs automatically every 5 minutes in the background. Manual buttons are only optional instant overrides.</span>
+                <span><strong>100% Fully Autonomous:</strong> Cleaner runs automatically every 30 seconds in the background. Manual buttons are only optional instant overrides.</span>
               </div>
             </div>
             <div class="bounces-actions-wrap">
@@ -1119,8 +1130,8 @@ Ketan Tiwari
             <div class="safety-banner-item">
               <div class="safety-banner-icon-box">⚡</div>
               <div class="safety-banner-text">
-                <strong>Autonomous 5-Min Sweeper</strong>
-                <span>Runs quietly in the background during 12-15m breaks and every 5 minutes with zero manual intervention needed.</span>
+                <strong>Autonomous 30-Sec Sweeper</strong>
+                <span>Runs quietly in the background every 30 seconds with zero manual intervention needed.</span>
               </div>
             </div>
             <div class="safety-banner-item">
@@ -1136,26 +1147,6 @@ Ketan Tiwari
           <div class="bounces-account-bar">
             <span class="account-pill-label">Sender Account:</span>
             <div class="account-pills-group" id="bouncesAccountPills">
-              <button type="button" class="account-pill-btn active" data-account="account1">
-                <span class="pill-badge-dot dot-acc1"></span>
-                <span class="pill-text">Sender 1</span>
-                <span class="pill-counter" id="bounceCountPillAcc1">...</span>
-              </button>
-              <button type="button" class="account-pill-btn" data-account="account2">
-                <span class="pill-badge-dot dot-acc2"></span>
-                <span class="pill-text">Sender 2</span>
-                <span class="pill-counter" id="bounceCountPillAcc2">...</span>
-              </button>
-              <button type="button" class="account-pill-btn" data-account="account3">
-                <span class="pill-badge-dot dot-acc3"></span>
-                <span class="pill-text">Sender 3</span>
-                <span class="pill-counter" id="bounceCountPillAcc3">...</span>
-              </button>
-              <button type="button" class="account-pill-btn" data-account="account4">
-                <span class="pill-badge-dot dot-acc4"></span>
-                <span class="pill-text">Sender 4</span>
-                <span class="pill-counter" id="bounceCountPillAcc4">...</span>
-              </button>
             </div>
           </div>
 
@@ -1258,7 +1249,6 @@ Ketan Tiwari
         </div>
       </div>
     </div>
-  </div>
 
   <!-- Modal: Purge Bounces Confirmation Prompt -->
   <div id="bouncePurgeModal" class="modal-overlay hidden">
@@ -1356,8 +1346,8 @@ Ketan Tiwari
           </div>
           <h3 id="modalSubject">Application Subject</h3>
           <div class="inbox-modal-meta">
-            <strong id="modalCompany">Company Name</strong> • 
-            <span id="modalSender">Recruiter Name &lt;email&gt;</span> • 
+            <strong id="modalCompany">Company Name</strong> •
+            <span id="modalSender">Recruiter Name &lt;email&gt;</span> •
             <span id="modalDate">Date</span>
           </div>
         </div>
@@ -1391,7 +1381,7 @@ Ketan Tiwari
             <input type="checkbox" id="cleanupClearContactsCheckbox" checked>
             <div class="cleanup-text">
               <span class="cleanup-title">Sir, would you like to remove completed HR contacts from the active queue?</span>
-              <span class="cleanup-desc">Clears the active sending table so you can drop your next PDF list cleanly. All delivered contacts remain permanently safe in your <strong>Document Vault</strong>.</span>
+              <span class="cleanup-desc">Clears the active sending table so you can drop your next PDF list cleanly. Your accepted sends remain in the <strong>Document Vault</strong>.</span>
             </div>
           </label>
         </div>
@@ -1414,8 +1404,437 @@ Ketan Tiwari
   </div>
 
   <!-- Notification Toast -->
-  <div id="toast" class="toast hidden"></div>
+  <div id="toast" class="toast hidden" role="status"></div>
 
-  <script src="app.js"></script>
+  <!-- ===================== FOREIGN TARGETS VIEW ===================== -->
+  <div id="foreignView" class="foreign-view hidden">
+    <div class="foreign-view-container">
+
+      <!-- Header -->
+      <div class="foreign-header">
+        <div class="foreign-header-text">
+          <h1>Foreign Targets</h1>
+          <p>Browse international employers and track outreach by company.</p>
+        </div>
+        <button id="refreshForeignBtn" class="btn-primary-action">
+          Refresh
+        </button>
+      </div>
+
+      <!-- Stats Row -->
+      <div class="foreign-stats-grid" id="foreignStatsRow">
+        <div class="foreign-stat-card stat-total">
+          <div class="stat-number" id="fStatTotal">—</div>
+          <div class="stat-label">Companies</div>
+        </div>
+        <div class="foreign-stat-card stat-sent">
+          <div class="stat-number" id="fStatSent">—</div>
+          <div class="stat-label">Sent</div>
+        </div>
+        <div class="foreign-stat-card stat-failed">
+          <div class="stat-number" id="fStatFailed">—</div>
+          <div class="stat-label">Failed or skipped</div>
+        </div>
+        <div class="foreign-stat-card stat-pending">
+          <div class="stat-number" id="fStatPending">—</div>
+          <div class="stat-label">Pending</div>
+        </div>
+        <div class="foreign-stat-card stat-replies">
+          <div class="stat-number" id="fStatReply">—</div>
+          <div class="stat-label">Replies</div>
+        </div>
+      </div>
+
+      <!-- Search + Filter Bar -->
+      <div class="foreign-toolbar">
+        <div class="foreign-search-wrap">
+
+          <input type="text" id="foreignSearchInput" aria-label="Search foreign targets" placeholder="Search companies, domains, or emails">
+        </div>
+        <select id="foreignStatusFilter" aria-label="Outreach status" class="foreign-select">
+          <option value="all">All statuses</option>
+          <option value="replied">Has a reply</option>
+          <option value="sent">Sent</option>
+          <option value="failed">Failed / skipped</option>
+          <option value="not_sent">Pending</option>
+        </select>
+        <select id="foreignRegionFilter" aria-label="Company region" class="foreign-select">
+          <option value="all">All regions</option>
+        </select>
+      </div>
+
+      <!-- Count bar -->
+      <div class="foreign-count-bar" id="foreignCountBar" role="status">Loading companies...</div>
+
+      <!-- Companies Table -->
+      <div class="foreign-table-card">
+        <div class="foreign-table-responsive">
+          <table class="foreign-table">
+            <thead>
+              <tr>
+                <th>#</th>
+                <th>Company</th>
+                <th>Email</th>
+                <th>Region</th>
+                <th>Status</th>
+                <th>Last outreach</th>
+                <th>Sender</th>
+              </tr>
+            </thead>
+            <tbody id="foreignTableBody">
+              <tr><td colspan="7" class="table-empty-row">Loading foreign companies...</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <nav class="foreign-table-footer hidden" id="foreignTableFooter" aria-label="Company results pages">
+        <button type="button" class="btn-secondary" id="foreignPreviousPage">Previous</button>
+        <span id="foreignPageLabel" aria-live="polite"></span>
+        <button type="button" class="btn-secondary" id="foreignNextPage">Next</button>
+      </nav>
+    </div>
+  </div>
+  <!-- ===================== END FOREIGN TARGETS VIEW ===================== -->
+
+  <!-- ===================== OPPORTUNITY RADAR VIEW (CLAUDE DESIGN SYSTEM) ===================== -->
+  <div id="opportunitiesView" class="opportunities-view hidden">
+    <div class="opportunities-view-container">
+
+      <section class="hiring-radar-panel" aria-labelledby="hiringRadarTitle">
+        <div class="hiring-radar-header">
+          <div>
+            <h1 id="hiringRadarTitle">Opportunity Radar</h1>
+            <p>Mumbai, Navi Mumbai and Thane internships, tech jobs and walk-in drives.</p>
+          </div>
+          <button type="button" id="discoverLiveOppBtn" class="btn-primary">Scan Mumbai</button>
+        </div>
+        <div class="hiring-radar-modes" aria-label="Hiring drive type">
+          <button type="button" data-hiring-mode="all" class="hiring-mode-btn" aria-pressed="true">All opportunities</button>
+          <button type="button" data-hiring-mode="internship" class="hiring-mode-btn" aria-pressed="false">Internships</button>
+          <button type="button" data-hiring-mode="job" class="hiring-mode-btn" aria-pressed="false">Tech jobs</button>
+          <button type="button" data-hiring-mode="walk-in" class="hiring-mode-btn" aria-pressed="false">Walk-ins</button>
+        </div>
+        <div class="hiring-radar-status">
+          <p id="hiringScanStatus" role="status"></p>
+          <p id="hiringScanDate"></p>
+        </div>
+        <div id="hiringDriveResults" class="hiring-results"></div>
+      </section>
+
+      <details class="hiring-catalog-details">
+        <summary>Job catalog and saved applications</summary>
+        <div class="hiring-catalog-body">
+          <button type="button" id="refreshOppBtn" class="claude-btn claude-btn-secondary">Refresh catalog</button>
+
+      <!-- Claude Sleek Stats Strip -->
+      <div class="opp-metrics-strip">
+        <button type="button" class="metric-pill" data-metric="total">
+          <span class="metric-val" id="oppStatTotal">—</span>
+          <span class="metric-lbl">Listings</span>
+        </button>
+        <button type="button" class="metric-pill" data-metric="ats">
+          <span class="metric-val" id="oppStatAts">—</span>
+          <span class="metric-lbl">Direct ATS</span>
+        </button>
+        <button type="button" class="metric-pill" data-metric="mumbai">
+          <span class="metric-val" id="oppStatMumbai">—</span>
+          <span class="metric-lbl">Mumbai MMR</span>
+        </button>
+        <button type="button" class="metric-pill" data-metric="remote">
+          <span class="metric-val" id="oppStatRemoteIndia">—</span>
+          <span class="metric-lbl">Remote India</span>
+        </button>
+        <button type="button" class="metric-pill" data-metric="linkedin">
+          <span class="metric-val" id="oppStatLinkedin">—</span>
+          <span class="metric-lbl">LinkedIn</span>
+        </button>
+        <button type="button" class="metric-pill" data-metric="naukri">
+          <span class="metric-val" id="oppStatNaukri">—</span>
+          <span class="metric-lbl">Naukri</span>
+        </button>
+        <button type="button" class="metric-pill" data-metric="wellfound">
+          <span class="metric-val" id="oppStatWellfound">—</span>
+          <span class="metric-lbl">Wellfound</span>
+        </button>
+      </div>
+
+      <!-- Quick 1-Click Category Filter Pills -->
+      <div class="opp-category-scroll" id="oppCategoryTabs">
+        <button type="button" class="opp-cat-pill active" data-cat="all" aria-pressed="true">
+          <i data-lucide="sparkles" class="pill-icon"></i>
+          <span>All roles</span>
+          <span class="pill-count" id="oppCountAll">—</span>
+        </button>
+        <button type="button" class="opp-cat-pill" data-cat="saved" aria-pressed="false">
+          <span>Saved</span><span class="pill-count" id="oppSavedCount">—</span>
+        </button>
+        <button type="button" class="opp-cat-pill" data-cat="verified" aria-pressed="false">Recently checked</button>
+        <button type="button" class="opp-cat-pill" data-cat="recheck" aria-pressed="false">Needs recheck</button>
+        <button type="button" class="opp-cat-pill" data-cat="closed" aria-pressed="false">Closed</button>
+        <button type="button" class="opp-cat-pill pill-startup" data-cat="startups" aria-pressed="false">
+          <i data-lucide="rocket" class="pill-icon"></i>
+          <span>Startups & YC</span>
+        </button>
+        <button type="button" class="opp-cat-pill pill-intern" data-cat="internships" aria-pressed="false">
+          <i data-lucide="graduation-cap" class="pill-icon"></i>
+          <span>Internships</span>
+        </button>
+        <button type="button" class="opp-cat-pill pill-linkedin" data-cat="platform_linkedin" aria-pressed="false">
+          <span class="dot-brand linkedin-dot"></span>
+          <span>LinkedIn</span>
+        </button>
+        <button type="button" class="opp-cat-pill pill-naukri" data-cat="platform_naukri" aria-pressed="false">
+          <span class="dot-brand naukri-dot"></span>
+          <span>Naukri</span>
+        </button>
+        <button type="button" class="opp-cat-pill" data-cat="platform_wellfound" aria-pressed="false">Wellfound</button>
+        <button type="button" class="opp-cat-pill pill-ats" data-cat="platform_ats" aria-pressed="false">
+          <i data-lucide="building" class="pill-icon"></i>
+          <span>Direct ATS (Greenhouse/Ashby)</span>
+        </button>
+        <button type="button" class="opp-cat-pill pill-mumbai" data-cat="mumbai" aria-pressed="false">
+          <i data-lucide="map-pin" class="pill-icon"></i>
+          <span>Mumbai MMR</span>
+        </button>
+        <button type="button" class="opp-cat-pill pill-remote" data-cat="remote" aria-pressed="false">
+          <i data-lucide="globe" class="pill-icon"></i>
+          <span>100% Remote</span>
+        </button>
+      </div>
+
+      <!-- Claude Quick Search Bar -->
+      <div class="opp-search-row">
+        <div class="opp-search-box">
+          <i data-lucide="search" class="search-input-icon"></i>
+          <input type="text" id="oppSearchInput" aria-label="Search opportunities" placeholder="Search roles, companies, or skills" autocomplete="off" spellcheck="false">
+          <button type="button" id="oppSearchClearBtn" class="search-clear-btn hidden" title="Clear search">✕</button>
+        </div>
+        <div class="opp-summary-meta">
+          <span id="oppResultSummary" class="opp-summary-count" role="status">Loading listings…</span>
+        </div>
+      </div>
+
+      <!-- Opportunities Cards Grid -->
+      <div id="oppCardsGrid" class="opp-cards-grid">
+        <div class="opp-cards-loading">
+          <div class="claude-spinner"></div>
+          <div>Loading listings…</div>
+        </div>
+      </div>
+      <div class="radar-results-actions">
+        <button type="button" id="oppResetFiltersBtn" class="btn-secondary hidden">Clear filters</button>
+        <button type="button" id="oppShowMoreBtn" class="btn-secondary hidden">Show more</button>
+      </div>
+        </div>
+      </details>
+    </div>
+  </div>
+  <!-- ===================== END OPPORTUNITY RADAR VIEW ===================== -->
+
+  <dialog id="vipAlertDialog" class="vip-alert-dialog" aria-labelledby="vipAlertSubject">
+    <p id="vipAlertCompany" class="vip-alert-company"></p>
+    <h2 id="vipAlertSubject"></h2>
+    <dl class="vip-alert-details">
+      <div><dt>Received in</dt><dd id="vipAlertAccount"></dd></div>
+      <div><dt>From</dt><dd id="vipAlertSender"></dd></div>
+    </dl>
+    <p id="vipAlertSnippet" class="vip-alert-snippet" hidden></p>
+    <div class="vip-alert-actions">
+      <button type="button" class="btn-secondary" id="vipAlertDismiss">Dismiss</button>
+      <button type="button" class="btn-secondary" id="vipAlertInbox">View email</button>
+      <a class="btn-primary" id="vipAlertGmail" target="_blank" rel="noopener noreferrer" hidden>Open in Gmail ↗</a>
+    </div>
+  </dialog>
+
+  <!-- ===================== TATA TRUST PRIORITY ALERT MODAL ===================== -->
+  <div id="tataTrustModal" class="modal-overlay hidden" style="z-index: 99999;">
+    <div class="modal-dialog tata-trust-dialog" style="max-width: 650px; border: 2px solid #f59e0b; box-shadow: 0 0 35px rgba(245, 158, 11, 0.45); background: #0f172a; border-radius: 12px; overflow: hidden;">
+      <div class="modal-header" style="background: linear-gradient(135deg, rgba(245, 158, 11, 0.25), rgba(217, 119, 6, 0.1)); border-bottom: 1px solid rgba(245, 158, 11, 0.3); padding: 18px 20px; display: flex; align-items: center; justify-content: space-between;">
+        <div style="display: flex; align-items: center; gap: 12px;">
+          <div class="modal-icon" style="font-size: 2rem;">🌟</div>
+          <div>
+            <h3 style="color: #f59e0b; font-size: 1.25rem; font-weight: 700; margin: 0; letter-spacing: 0.5px;">🚨 TATA TRUST REPLY DETECTED!</h3>
+            <p class="modal-subtitle" style="color: #cbd5e1; margin: 4px 0 0 0; font-size: 0.85rem;">Direct official communication from Tata Trusts detected & safely stored in database.</p>
+          </div>
+        </div>
+        <button type="button" class="modal-close-btn" id="closeTataTrustModalBtn" style="color: #cbd5e1; background: none; border: none; font-size: 1.5rem; cursor: pointer;">✕</button>
+      </div>
+      <div class="modal-body" style="padding: 20px;">
+        <div style="background: rgba(30, 41, 59, 0.8); border: 1px solid rgba(245, 158, 11, 0.25); border-radius: 8px; padding: 16px; margin-bottom: 16px;">
+          <div style="display: flex; justify-content: space-between; margin-bottom: 8px; font-size: 0.85rem; color: #94a3b8;">
+            <span><strong>From:</strong> <span id="tataModalSender" style="color: #38bdf8;">--</span></span>
+            <span id="tataModalDate">--</span>
+          </div>
+          <div style="margin-bottom: 8px; font-size: 0.95rem; color: #f8fafc;">
+            <strong>Subject:</strong> <span id="tataModalSubject" style="color: #fbbf24; font-weight: 600;">--</span>
+          </div>
+          <div style="font-size: 0.85rem; color: #94a3b8; margin-bottom: 12px;">
+            <strong>Received In Account:</strong> <span id="tataModalAccount" style="color: #a78bfa;">--</span>
+          </div>
+          <div style="border-top: 1px solid rgba(148, 163, 184, 0.15); padding-top: 12px;">
+            <div style="font-size: 0.8rem; font-weight: 600; color: #94a3b8; text-transform: uppercase; margin-bottom: 6px;">Message Preview:</div>
+            <div id="tataModalSnippet" style="color: #e2e8f0; font-size: 0.9rem; line-height: 1.5; white-space: pre-wrap; max-height: 200px; overflow-y: auto; background: rgba(15, 23, 42, 0.6); padding: 12px; border-radius: 6px; font-family: inherit;">--</div>
+          </div>
+        </div>
+        <div style="display: flex; justify-content: space-between; align-items: center;">
+          <span style="font-size: 0.8rem; color: #10b981;">🛡️ Stored permanently in backend/data/tata_trust_replies.json</span>
+          <span id="tataModalTotalBadge" style="font-size: 0.8rem; color: #f59e0b; background: rgba(245, 158, 11, 0.15); padding: 3px 8px; border-radius: 4px;">1 Stored Reply</span>
+        </div>
+      </div>
+      <div class="modal-footer" style="padding: 16px 20px; display: flex; justify-content: space-between; border-top: 1px solid rgba(245, 158, 11, 0.2); background: rgba(15, 23, 42, 0.9);">
+        <button type="button" id="tataAckBtn" class="btn-secondary-action" style="background: rgba(148, 163, 184, 0.15); color: #e2e8f0; border: 1px solid rgba(148, 163, 184, 0.3); padding: 8px 16px; border-radius: 6px; cursor: pointer;">
+          ✅ Acknowledge & Dismiss Popup
+        </button>
+        <a id="tataOpenGmailBtn" href="#" target="_blank" rel="noopener noreferrer" class="btn-primary-action" style="background: #f59e0b; color: #000; font-weight: 600; padding: 8px 18px; border-radius: 6px; text-decoration: none; display: inline-flex; align-items: center; gap: 6px;">
+          ✉️ Open in Gmail ↗
+        </a>
+      </div>
+    </div>
+  </div>
+  <!-- ===================== END TATA TRUST PRIORITY ALERT MODAL ===================== -->
+
+  <main id="followUpsView" class="follow-ups-view hidden" aria-labelledby="followUpsHeading">
+    <div class="workspace-page-heading">
+      <h1 id="followUpsHeading">Follow-up Queue</h1>
+      <p>Review recruiter replies, check past outreach, and track upcoming application deadlines.</p>
+    </div>
+    <div class="follow-up-toolbar">
+      <label for="followUpFilter">Show</label>
+      <select id="followUpFilter">
+        <option value="all">All pending</option>
+        <option value="due">Due now</option>
+        <option value="upcoming">Upcoming</option>
+      </select>
+      <button type="button" id="refreshFollowUps" class="btn-secondary">Refresh</button>
+    </div>
+    <p id="followUpsSummary" class="follow-up-summary" role="status">Loading follow-ups…</p>
+    <div id="followUpsList" class="follow-up-list"></div>
+  </main>
+
+  <dialog id="campaignReviewDialog" class="campaign-review-dialog" aria-labelledby="campaignReviewHeading">
+    <form method="dialog">
+      <header class="review-header">
+        <h2 id="campaignReviewHeading">Review campaign</h2>
+        <button type="submit" value="cancel" class="btn-secondary" aria-label="Close campaign review">×</button>
+      </header>
+      <div class="review-body">
+        <p id="campaignReviewSummary" role="status"></p>
+        <div id="campaignReviewMetrics" class="review-metrics"></div>
+        <div id="campaignReviewSample" class="review-sample hidden">
+          <label for="campaignReviewRecipient">Preview recipient</label>
+          <select id="campaignReviewRecipient"></select>
+          <dl>
+            <dt>Attachment</dt><dd id="campaignReviewAttachment"></dd>
+            <dt>Subject</dt><dd id="campaignReviewSubject"></dd>
+          </dl>
+          <p id="campaignReviewMessage" class="review-message"></p>
+        </div>
+        <p id="campaignReviewNote" class="review-note"></p>
+      </div>
+      <footer class="review-footer">
+        <button type="submit" value="cancel" class="btn-secondary">Cancel</button>
+        <button type="submit" value="start" id="campaignReviewStart" class="btn-primary" disabled>Start campaign</button>
+      </footer>
+    </form>
+  </dialog>
+
+  <!-- ===================== PERSONALIZED COLD PITCH MODAL ===================== -->
+  <div id="oppPitchModal" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="oppPitchModalTitle">
+    <div class="modal-dialog opp-pitch-dialog">
+      <div class="modal-header opp-pitch-header">
+        <div>
+          <h3 id="oppPitchModalTitle">Application draft</h3>
+          <div class="modal-subtitle" id="oppPitchModalSub"></div>
+        </div>
+        <button type="button" class="modal-close-btn" id="oppPitchCloseHeaderBtn" aria-label="Close draft">✕</button>
+      </div>
+
+      <div class="modal-body opp-pitch-body">
+
+        <div class="form-row-dual">
+          <div class="form-group-field">
+            <label class="form-field-label" for="oppPitchCompany">Target Company</label>
+            <input type="text" id="oppPitchCompany" readonly class="form-control-input readonly-input">
+          </div>
+          <div class="form-group-field">
+            <label class="form-field-label" for="oppPitchRole">Opportunity Role</label>
+            <input type="text" id="oppPitchRole" readonly class="form-control-input readonly-input">
+          </div>
+        </div>
+
+        <div class="form-group-field">
+          <label class="form-field-label" for="oppPitchRecipient">Recipient / Contact</label>
+          <input type="text" id="oppPitchRecipient" placeholder="No contact listed" readonly class="form-control-input">
+        </div>
+
+        <div class="form-group-field">
+          <label class="form-field-label" for="oppPitchSubject">Email Subject</label>
+          <input type="text" id="oppPitchSubject" class="form-control-input font-semibold">
+        </div>
+
+        <div class="form-group-field">
+          <div class="field-header-row">
+            <label class="form-field-label" for="oppPitchBody">Message</label>
+            <span class="field-hint">Editable</span>
+          </div>
+          <textarea id="oppPitchBody" rows="11" class="form-control-textarea"></textarea>
+        </div>
+
+      </div>
+
+      <div class="modal-footer opp-pitch-footer">
+        <button type="button" id="oppPitchCloseBtn" class="btn-subtle">
+          Close
+        </button>
+        <div class="footer-actions-group">
+          <button type="button" id="oppPitchCopyBtn" class="btn-secondary-action">
+            Copy draft
+          </button>
+          <a id="oppPitchApplyDirectBtn" href="#" target="_blank" rel="noopener noreferrer" class="btn-primary-action">
+            🔗 Open Application Portal ↗
+          </a>
+        </div>
+      </div>
+    </div>
+  </div>
+  <!-- ===================== END PERSONALIZED COLD PITCH MODAL ===================== -->
+
+  <dialog class="sender-dialog" id="senderDialog" aria-labelledby="senderDialogTitle">
+    <form id="senderForm" method="dialog">
+      <div>
+        <h2 id="senderDialogTitle">Add sender</h2>
+        <p id="senderDialogIntro">Connect a Gmail or Google Workspace account.</p>
+      </div>
+      <label for="senderAccountEmail">Sender email</label>
+      <input id="senderAccountEmail" type="email" maxlength="254" required>
+      <div id="senderPasswordRow">
+        <label for="senderAccountPassword">Google app password</label>
+        <input id="senderAccountPassword" type="password" maxlength="32" autocomplete="off">
+        <a href="https://myaccount.google.com/apppasswords" target="_blank" rel="noopener noreferrer">Create a Google app password ↗</a>
+      </div>
+      <label for="senderAccountLimit">Daily send limit</label>
+      <input id="senderAccountLimit" type="number" min="1" max="150" step="1" value="100" required>
+      <p id="senderFormError" role="alert"></p>
+      <div class="sender-dialog-actions">
+        <button id="senderCancelBtn" class="btn-secondary" type="button">Cancel</button>
+        <button id="senderSaveBtn" class="btn-primary" type="submit">Verify and add</button>
+      </div>
+    </form>
+  </dialog>
+  <dialog class="sender-dialog" id="senderRemoveDialog" aria-labelledby="senderRemoveTitle">
+    <form id="senderRemoveForm" method="dialog">
+      <h2 id="senderRemoveTitle">Remove sender?</h2>
+      <p id="senderRemoveDescription"></p>
+      <p id="senderRemoveError" role="alert"></p>
+      <div class="sender-dialog-actions">
+        <button type="button" id="senderRemoveCancel" class="btn-secondary">Cancel</button>
+        <button type="submit" id="senderRemoveConfirm" class="btn-remove-sender">Remove sender</button>
+      </div>
+    </form>
+  </dialog>
+  </div> <!-- End .app-layout -->
+
+  <script src="app.js?v=22"></script>
 </body>
 </html>

@@ -1,16 +1,21 @@
 const dns = require('dns').promises;
+const net = require('net');
+try {
+  require('dns').setServers(['8.8.8.8', '1.1.1.1', '8.8.4.4']);
+} catch (e) {}
 const suppressionService = require('./suppressionService');
 
 // RFC 5321 & standard email validation regex
 const EMAIL_SYNTAX_REGEX = /^[a-zA-Z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)+$/;
 
 /**
- * In-memory Domain DNS Cache with TTL (default 1 hour = 3600000 ms)
+ * In-memory Domain DNS Cache with TTL and LRU Eviction Cap (max 5000 domains)
  */
 class DomainDnsCache {
-  constructor(defaultTtlMs = 60 * 60 * 1000) {
+  constructor(defaultTtlMs = 60 * 60 * 1000, maxEntries = 5000) {
     this.cache = new Map();
     this.defaultTtlMs = defaultTtlMs;
+    this.maxEntries = maxEntries;
   }
 
   get(domain) {
@@ -21,11 +26,21 @@ class DomainDnsCache {
       this.cache.delete(key);
       return null;
     }
+    // Refresh access order for LRU
+    this.cache.delete(key);
+    this.cache.set(key, entry);
     return entry.data;
   }
 
   set(domain, data, ttlMs = this.defaultTtlMs) {
     const key = (domain || '').toLowerCase().trim();
+    if (this.cache.has(key)) {
+      this.cache.delete(key);
+    } else if (this.cache.size >= this.maxEntries) {
+      // Evict oldest entry (first key in map)
+      const oldestKey = this.cache.keys().next().value;
+      if (oldestKey) this.cache.delete(oldestKey);
+    }
     this.cache.set(key, {
       data,
       expiresAt: Date.now() + ttlMs
@@ -135,6 +150,19 @@ function validateSyntax(email) {
   };
 }
 
+// Ultra-fast DNS query timeout wrapper to prevent slow/dead DNS servers from stalling the dispatch pipeline
+function withDnsTimeout(promise, ms = 2500, errorMsg = 'DNS query timed out') {
+  let timer;
+  const timeoutPromise = new Promise((_, reject) => {
+    timer = setTimeout(() => {
+      const err = new Error(errorMsg);
+      err.code = 'ETIMEOUT';
+      reject(err);
+    }, ms);
+  });
+  return Promise.race([promise, timeoutPromise]).finally(() => clearTimeout(timer));
+}
+
 /**
  * 2. DOMAIN VALIDATION (DNS MX + A/AAAA FALLBACK + NXDOMAIN + ERROR DIFFERENTIATION)
  */
@@ -158,19 +186,53 @@ async function resolveDomainDns(domain, { bypassCache = false, dnsResolver = dns
     }
   }
 
-  // 1. First attempt: MX records
+  // 1. First attempt: MX records (with 2.5s fast timeout)
   try {
-    const mxRecords = await dnsResolver.resolveMx(normDomain);
+    const mxRecords = await withDnsTimeout(
+      dnsResolver.resolveMx(normDomain),
+      2500,
+      `DNS MX query timed out for ${normDomain}`
+    );
     if (Array.isArray(mxRecords) && mxRecords.length > 0) {
-      // Sort MX by preference (lowest number = highest priority)
-      const sortedMx = mxRecords.sort((a, b) => a.preference - b.preference);
+      const sortedMx = [...mxRecords].sort((a, b) => a.priority - b.priority);
+      let temporaryFailure = false;
+      let reachableMx;
+      for (const record of sortedMx) {
+        const exchange = record.exchange?.toLowerCase().trim();
+        if (!exchange || exchange === '.') continue;
+
+        const addresses = await Promise.allSettled([
+          withDnsTimeout(dnsResolver.resolve4(exchange), 2000, 'MX A lookup timed out'),
+          withDnsTimeout(dnsResolver.resolve6(exchange), 1500, 'MX AAAA lookup timed out')
+        ]);
+        if (addresses.some(result => result.status === 'fulfilled' && result.value?.length)) {
+          reachableMx = record;
+          break;
+        }
+        temporaryFailure ||= addresses.some(result => result.status === 'rejected' &&
+          !['ENODATA', 'ENOTFOUND', 'NXDOMAIN'].includes(result.reason?.code));
+      }
+
+      if (!reachableMx) {
+        const unavailableMx = {
+          isDeliverable: false,
+          hasMx: true,
+          hasImplicitMx: false,
+          isTemporaryFailure: temporaryFailure,
+          status: temporaryFailure ? 'inconclusive' : 'invalid',
+          reason: temporaryFailure ? 'MX address lookup temporarily failed' : 'No MX host resolves to an address'
+        };
+        if (!temporaryFailure) domainDnsCache.set(normDomain, unavailableMx, 30 * 60 * 1000);
+        return unavailableMx;
+      }
+
       const result = {
         isDeliverable: true,
         hasMx: true,
         hasImplicitMx: false,
         isTemporaryFailure: false,
         status: 'valid',
-        reason: `MX records found (${sortedMx.length} servers configured, primary: ${sortedMx[0].exchange})`,
+        reason: `MX records found (${sortedMx.length} servers configured, reachable: ${reachableMx.exchange})`,
         mxRecords: sortedMx
       };
       domainDnsCache.set(normDomain, result);
@@ -215,7 +277,7 @@ async function resolveDomainDns(domain, { bypassCache = false, dnsResolver = dns
     let aaaaRecords = [];
 
     try {
-      aRecords = await dnsResolver.resolve4(normDomain);
+      aRecords = await withDnsTimeout(dnsResolver.resolve4(normDomain), 2000);
     } catch (e) {
       if (e.code === 'ETIMEOUT' || e.code === 'SERVFAIL') {
         return {
@@ -230,7 +292,7 @@ async function resolveDomainDns(domain, { bypassCache = false, dnsResolver = dns
     }
 
     try {
-      aaaaRecords = await dnsResolver.resolve6(normDomain);
+      aaaaRecords = await withDnsTimeout(dnsResolver.resolve6(normDomain), 1500);
     } catch (e) {
       if (e.code === 'ETIMEOUT' || e.code === 'SERVFAIL') {
         return {
@@ -315,6 +377,125 @@ class EmailVerificationProvider {
    */
   async verifyMailbox(email) {
     throw new Error('verifyMailbox must be implemented by subclass');
+  }
+}
+
+/**
+ * Direct SMTP Mailbox Verification Provider
+ * Performs direct RFC 5321 SMTP handshake (HELO -> MAIL FROM -> RCPT TO)
+ * to verify if the recipient mailbox actually exists on the destination mail server.
+ * Catches 550, 551, 553, 554 "Address not found / User unknown" before sending.
+ */
+class DirectSmtpMailboxProvider extends EmailVerificationProvider {
+  constructor() {
+    super('direct_smtp');
+  }
+
+  async verifyMailbox(email) {
+    const domain = (email || '').split('@')[1];
+    if (!domain) {
+      return { isConfigured: true, status: 'invalid', reason: 'Invalid email domain' };
+    }
+
+    try {
+      let mxRecords;
+      try {
+        mxRecords = await dns.resolveMx(domain);
+      } catch (e) {
+        return { isConfigured: true, status: 'inconclusive', reason: `DNS MX query failed: ${e.message}` };
+      }
+
+      if (!mxRecords || mxRecords.length === 0) {
+        return { isConfigured: true, status: 'invalid', reason: 'No MX records for domain' };
+      }
+
+      mxRecords.sort((a, b) => a.priority - b.priority);
+      const host = mxRecords[0].exchange;
+
+      return await new Promise((resolve) => {
+        const socket = net.createConnection(25, host);
+        let step = 0;
+        let buffer = '';
+
+        const timer = setTimeout(() => {
+          try { socket.destroy(); } catch (e) {}
+          resolve({
+            isConfigured: true,
+            status: 'valid',
+            reason: `Direct SMTP probe timed out on ${host}. Retaining based on confirmed MX.`,
+            isMailboxConfirmed: false
+          });
+        }, 6000);
+
+        socket.on('data', (data) => {
+          buffer = data.toString();
+          // Step 0: Greeting from mail server (220 ...)
+          if (step === 0 && buffer.startsWith('220')) {
+            step = 1;
+            socket.write('HELO verify.local\r\n');
+          }
+          // Step 1: HELO acknowledged (250 ...)
+          else if (step === 1 && buffer.startsWith('250')) {
+            step = 2;
+            socket.write('MAIL FROM:<verify@resume.local>\r\n');
+          }
+          // Step 2: MAIL FROM acknowledged (250 ...)
+          else if (step === 2 && buffer.startsWith('250')) {
+            step = 3;
+            socket.write(`RCPT TO:<${email}>\r\n`);
+          }
+          // Step 3: RCPT TO response
+          else if (step === 3) {
+            clearTimeout(timer);
+            try {
+              socket.write('QUIT\r\n');
+              socket.end();
+            } catch (e) {}
+
+            const code = buffer.slice(0, 3);
+            const line = buffer.split('\n')[0].trim();
+
+            if (code === '250') {
+              // 250 OK: Address exists on destination mail server
+              resolve({
+                isConfigured: true,
+                status: 'valid',
+                reason: `Direct SMTP verified: Recipient mailbox confirmed existing on ${host} (${code})`,
+                isMailboxConfirmed: true
+              });
+            } else if (code.startsWith('55') || code.startsWith('50') || code === '510' || code === '511' || code === '512' || code === '513') {
+              // 550, 551, 553, 554: User unknown / Address not found / Mailbox does not exist
+              resolve({
+                isConfigured: true,
+                status: 'invalid',
+                reason: `Direct SMTP rejected: Mailbox does not exist on ${host} (${line})`,
+                isMailboxConfirmed: false
+              });
+            } else {
+              // 450, 451, 421 or other temporary server response
+              resolve({
+                isConfigured: true,
+                status: 'valid',
+                reason: `Direct SMTP probe returned ${code} (${line}). Accepted based on confirmed MX.`,
+                isMailboxConfirmed: false
+              });
+            }
+          }
+        });
+
+        socket.on('error', (err) => {
+          clearTimeout(timer);
+          resolve({
+            isConfigured: true,
+            status: 'valid',
+            reason: `Direct SMTP connection error to ${host} (${err.message}). Retained based on confirmed MX.`,
+            isMailboxConfirmed: false
+          });
+        });
+      });
+    } catch (err) {
+      return { isConfigured: true, status: 'inconclusive', reason: `Direct SMTP probe exception: ${err.message}` };
+    }
   }
 }
 
@@ -476,6 +657,7 @@ function getVerificationProvider() {
     return new HunterProvider(apiKey || process.env.HUNTER_API_KEY);
   }
 
+  // Fast & high-throughput DNS MX Deliverability Provider (Zero slow port 25 blocking probes)
   return new LocalDnsOnlyProvider();
 }
 
@@ -666,6 +848,7 @@ module.exports = {
   domainDnsCache,
   EmailVerificationProvider,
   LocalDnsOnlyProvider,
+  DirectSmtpMailboxProvider,
   AbstractApiProvider,
   ZeroBounceProvider,
   HunterProvider,

@@ -194,8 +194,9 @@ async function runAllTests() {
   // 2. DOMAIN VALIDATION (MX, NXDOMAIN, IMPLICIT MX FALLBACK)
   // =================================================================
   const mockDns = new MockDnsResolver({
+    'mail.activecompany.com': { a: ['192.0.2.10'] },
     'activecompany.com': {
-      mx: [{ exchange: 'mail.activecompany.com', preference: 10 }]
+      mx: [{ exchange: 'mail.activecompany.com', priority: 10 }]
     },
     'legacyhost.com': {
       // Missing MX, but has A record (RFC 5321 implicit MX fallback!)
@@ -219,6 +220,28 @@ async function runAllTests() {
     assert.strictEqual(res.hasImplicitMx, false);
     assert.strictEqual(res.status, 'valid');
     assert.ok(res.reason.includes('MX records found'));
+  });
+
+  await test('Domain validation: An IPv6-only backup MX can receive mail', async () => {
+    const resolver = new MockDnsResolver({
+      'backup.example.test': { mx: [
+        { exchange: 'primary.example.test', priority: 10 },
+        { exchange: 'secondary.example.test', priority: 20 }
+      ] },
+      'secondary.example.test': { aaaa: ['2001:db8::10'] }
+    });
+    const result = await resolveDomainDns('backup.example.test', { dnsResolver: resolver, bypassCache: true });
+    assert.strictEqual(result.isDeliverable, true);
+  });
+
+  await test('Domain validation: Temporary MX address errors defer validation', async () => {
+    const resolver = new MockDnsResolver({
+      'temp-mx.example.test': { mx: [{ exchange: 'mail.example.test', priority: 10 }] },
+      'mail.example.test': { timeout: true }
+    });
+    const result = await resolveDomainDns('temp-mx.example.test', { dnsResolver: resolver, bypassCache: true });
+    assert.strictEqual(result.isTemporaryFailure, true);
+    assert.strictEqual(result.status, 'inconclusive');
   });
 
   await test('Domain validation: Nonexistent domain (NXDOMAIN) treated as invalid', async () => {
@@ -266,8 +289,12 @@ async function runAllTests() {
   // 3. FULL RECIPIENT VALIDATION PIPELINE & DEFERRAL POLICY
   // =================================================================
   await test('Sending policy: Deliverable recipient with MX passes validation', async () => {
+    const mockProvider = new MockVerificationProvider({
+      'recruiter@activecompany.com': { status: 'valid', reason: 'Active mailbox' }
+    });
     const res = await validateRecipient('recruiter@activecompany.com', {
       customDnsResolver: mockDns,
+      customProvider: mockProvider,
       bypassCache: true
     });
     assert.strictEqual(res.canSend, true);
@@ -309,6 +336,11 @@ async function runAllTests() {
     assert.strictEqual(parsed.bounceType, 'soft');
   });
 
+  await test('Bounce parsing: Sender policy rejection does not suppress a recipient', () => {
+    const error = { responseCode: 550, response: '550 5.7.1 Sender rejected by policy' };
+    assert.strictEqual(suppressionService.parseSmtpError(error).isHardBounce, false);
+  });
+
   await test('Permanent suppression: Hard-bounced address is added to suppression list and blocked on subsequent sends', async () => {
     const bounceEmail = 'defunct.candidate999@activecompany.com';
     suppressionService.addSuppressed(bounceEmail, {
@@ -333,25 +365,22 @@ async function runAllTests() {
   await test('Soft bounce retry: Exponential backoff and retry limit enforced', () => {
     const softEmail = 'temporary.failure@activecompany.com';
     
-    // Attempt 1
-    const att1 = suppressionService.handleTemporaryFailure(softEmail, '451 Greylisted');
-    assert.strictEqual(att1.retryScheduled, true);
-    assert.strictEqual(att1.retryCount, 1);
+    try {
+      const first = suppressionService.handleTemporaryFailure(softEmail, '451 Greylisted');
+      const second = suppressionService.handleTemporaryFailure(softEmail, '451 Greylisted');
+      assert.strictEqual(first.queued, true);
+      assert.strictEqual(first.retryCount, 1);
+      assert.strictEqual(second.queued, true);
+      assert.strictEqual(second.retryCount, 2);
+      assert.ok(Date.parse(second.nextRetryAt) > Date.parse(first.nextRetryAt));
 
-    // Attempt 2
-    const att2 = suppressionService.handleTemporaryFailure(softEmail, '451 Greylisted');
-    assert.strictEqual(att2.retryScheduled, true);
-    assert.strictEqual(att2.retryCount, 2);
-
-    // Attempt 3
-    const att3 = suppressionService.handleTemporaryFailure(softEmail, '451 Greylisted');
-    assert.strictEqual(att3.retryScheduled, true);
-    assert.strictEqual(att3.retryCount, 3);
-
-    // Attempt 4: Exceeds max retries (3)
-    const att4 = suppressionService.handleTemporaryFailure(softEmail, '451 Greylisted');
-    assert.strictEqual(att4.retryScheduled, false);
-    assert.strictEqual(att4.reason, 'Max retries exceeded');
+      const exhausted = suppressionService.handleTemporaryFailure(softEmail, '451 Greylisted');
+      assert.strictEqual(exhausted.queued, false);
+      assert.strictEqual(exhausted.suppressed, true);
+      assert.strictEqual(suppressionService.isDeferred(softEmail), false);
+    } finally {
+      suppressionService.removeSuppressed(softEmail);
+    }
   });
 
   // =================================================================

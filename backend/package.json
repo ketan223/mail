@@ -6,15 +6,21 @@
   "scripts": {
     "start": "node server.js",
     "dev": "node --watch server.js",
-    "test": "node tests/emailValidation.test.js"
+    "test": "node tests/emailValidation.test.js && node tests/emailDecodingAndClassification.test.js && node tests/inboxRadarFullRegression.test.js && node --test tests/workspacePlanning.test.js tests/deliveryReconciliation.test.js tests/hiringDriveRadar.test.js tests/workspaceAuth.test.js tests/senderAccounts.test.js tests/outreachDeduplication.test.js tests/inboxSnapshot.test.js"
   },
-  "keywords": ["email", "recruiter", "resume", "nodemailer"],
+  "keywords": [
+    "email",
+    "recruiter",
+    "resume",
+    "nodemailer"
+  ],
   "author": "",
   "license": "ISC",
   "dependencies": {
     "cors": "^2.8.5",
     "dotenv": "^16.4.5",
     "express": "^4.19.2",
+    "mailparser": "^3.12.4",
     "multer": "^1.4.5-lts.1",
     "nodemailer": "^6.9.13",
     "pdf-parse": "^1.1.1"

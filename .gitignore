@@ -19,3 +19,6 @@ backend/data/email_audit_log.json
 backend/data/inbox_responses.json
 backend/data/suppression_list.json
 backend/data/vault_history.json
+backend/data/workspace-owner.json
+backend/data/sender-accounts/
+backend/data/outreach-claims/

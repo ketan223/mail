@@ -1,25 +1,99 @@
 const express = require('express');
-const cors = require('cors');
 const multer = require('multer');
 const nodemailer = require('nodemailer');
 const path = require('path');
 const fs = require('fs');
-const net = require('net');
-const tls = require('tls');
 const dns = require('dns').promises;
 require('dns').setServers(['8.8.8.8', '1.1.1.1', '8.8.4.4']);
 const pdfParse = require('pdf-parse');
 require('dotenv').config({ path: path.join(__dirname, '.env') });
 const { MASTER_COMPANIES, getFreshCandidates, discoverNextBatchLeads } = require('./data/company_directory');
 const { FOREIGN_MASTER_COMPANIES, getFreshForeignCandidates } = require('./data/foreign_company_directory');
-const { discoverCompaniesViaMistral } = require('./services/aiCompanyDiscovery');
+const { discoverCompaniesViaMistral, extractHiringListings } = require('./services/aiCompanyDiscovery');
+const tavilySearch = require('./services/tavilySearchService');
+const { modes: hiringModes, runHiringScan, stillActionable } = require('./services/hiringDriveRadar');
+const { boardSeeds, readBoard } = require('./services/publicHiringBoards');
 const { syncInboxResponses, getCachedResponses } = require('./services/inboxTracker');
 const bouncePurgeService = require('./services/bouncePurgeService');
 const { validateRecipient, normalizeEmail, validateSyntax, resolveDomainDns } = require('./services/emailValidator');
 const suppressionService = require('./services/suppressionService');
+const { recordDeliveryFailures } = require('./services/recordDeliveryFailure');
+const { buildFollowUps, indiaDay, listingFreshness, parseDay } = require('./services/workspacePlanning');
+const sentLogManager = require('./services/sentLogManager');
+const { sanitizeApexDomain } = require('./services/leadDeduplicator');
+const outreach = require('./services/outreachDeduplication');
+const referralRerouteService = require('./services/referralRerouteService');
+const tataTrustWatcher = require('./services/tataTrustWatcher');
+const { getAccounts: getSenderAccounts, addAccount, updateLimit, removeAccount, requireActiveSender, requireAvailableSender,
+  markGmailLimited, isGmailDailyLimit, campaignLimits, reserveSender,
+  dailyLimit: validateSenderLimit, MAX_DAILY_LIMIT, NEW_DAILY_LIMIT } = require('./services/senderAccounts');
+const workspaceAuth = require('./services/workspaceAuth');
+const {
+  classifyLead,
+  MUMBAI_INTERNSHIP_SUBJECT_TEMPLATE,
+  MUMBAI_INTERNSHIP_MESSAGE_TEMPLATE,
+  INDIAN_REMOTE_SUBJECT_TEMPLATE,
+  INDIAN_REMOTE_MESSAGE_TEMPLATE,
+  FOREIGN_SUBJECT_TEMPLATE,
+  FOREIGN_MESSAGE_TEMPLATE,
+  RESUME_2027_INTERN,
+  RESUME_2026_TECH
+} = require('./services/locationRouter');
+
+// Safe HTML entity escaping to prevent token injection / formatting corruption
+function escapeHtml(text) {
+  if (!text) return '';
+  return String(text)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#039;');
+}
+
+// In-Memory PDF Buffer Cache (Zero repeated disk reads on hot loop)
+const PDF_BUFFER_CACHE = new Map();
+function getCachedPdfBuffer(filePath) {
+  if (!filePath) return null;
+  if (PDF_BUFFER_CACHE.has(filePath)) {
+    return PDF_BUFFER_CACHE.get(filePath);
+  }
+  if (fs.existsSync(filePath)) {
+    const buf = fs.readFileSync(filePath);
+    PDF_BUFFER_CACHE.set(filePath, buf);
+    return buf;
+  }
+  return null;
+}
+
+// In-Memory Catalog Caches (Zero repeated 1.3MB JSON disk reads)
+let _cachedHrContacts = null;
+function getCachedHrContacts(contactsPath) {
+  if (_cachedHrContacts) return _cachedHrContacts;
+  try {
+    if (fs.existsSync(contactsPath)) {
+      _cachedHrContacts = JSON.parse(fs.readFileSync(contactsPath, 'utf8') || '[]');
+      return _cachedHrContacts;
+    }
+  } catch (e) {}
+  return [];
+}
+
+let _cachedUnverifiedLeads = null;
+function getCachedUnverifiedLeads(unvPath) {
+  if (_cachedUnverifiedLeads) return _cachedUnverifiedLeads;
+  try {
+    if (fs.existsSync(unvPath)) {
+      _cachedUnverifiedLeads = JSON.parse(fs.readFileSync(unvPath, 'utf8') || '[]');
+      return _cachedUnverifiedLeads;
+    }
+  } catch (e) {}
+  return [];
+}
 
 const app = express();
 const PORT = process.env.PORT || 5000;
+const manualStartup = process.env.WORKSPACE_MANUAL_START === 'true';
 
 process.on('uncaughtException', (err) => {
   console.error('[UNCAUGHT EXCEPTION]', err && err.stack ? err.stack : err);
@@ -85,97 +159,45 @@ function getVaultHistory() {
 }
 
 // Middleware
-app.use(cors());
+const workspaceAccess = workspaceAuth(DATA_DIR, PORT, { enabled: process.env.WORKSPACE_AUTH_ENABLED === 'true' });
+app.use(workspaceAccess.checkOrigin);
+app.use('/api/auth', workspaceAccess.auth);
+app.use(workspaceAccess.requireSession);
 app.use(express.json({ limit: '20mb' }));
 app.use(express.urlencoded({ extended: true, limit: '20mb' }));
 
 // Serve frontend statically
+app.get('/login', (req, res) => res.sendFile(path.join(__dirname, '../frontend/auth.html'), { cacheControl: false }));
 app.use(express.static(path.join(__dirname, '../frontend')));
 
-// Clean Gmail App Password
-const getAppPassword = () => (process.env.GMAIL_APP_PASSWORD || '').replace(/\s+/g, '');
+// Nodemailer Transporter connection pool
+const transporterPool = new Map();
 
-// Quad Sender Accounts Configuration
-function getSenderAccounts() {
-  const accounts = [];
-  
-  // Account 1
-  const u1 = process.env.GMAIL_USER_1 || process.env.GMAIL_USER || '';
-  const p1 = (process.env.GMAIL_APP_PASSWORD_1 || process.env.GMAIL_APP_PASSWORD || '').replace(/\s+/g, '');
-  if (u1) {
-    accounts.push({
-      id: 'account1',
-      user: u1,
-      pass: p1,
-      active: Boolean(u1 && p1),
-      label: u1.split('@')[0]
-    });
+// Create Nodemailer transporter with connection pooling for specific account or fallback
+function createTransporter(account) {
+  requireActiveSender(account);
+  const { user, pass } = account;
+
+  const cacheKey = account.id;
+  if (transporterPool.has(cacheKey)) {
+    return transporterPool.get(cacheKey);
   }
 
-  // Account 2
-  const u2 = process.env.GMAIL_USER_2 || '';
-  const p2 = (process.env.GMAIL_APP_PASSWORD_2 || '').replace(/\s+/g, '');
-  if (u2) {
-    accounts.push({
-      id: 'account2',
-      user: u2,
-      pass: p2,
-      active: Boolean(u2 && p2),
-      label: u2.split('@')[0]
-    });
-  }
-
-  // Account 3
-  const u3 = process.env.GMAIL_USER_3 || '';
-  const p3 = (process.env.GMAIL_APP_PASSWORD_3 || '').replace(/\s+/g, '');
-  if (u3) {
-    accounts.push({
-      id: 'account3',
-      user: u3,
-      pass: p3,
-      active: Boolean(u3 && p3),
-      label: u3.split('@')[0]
-    });
-  }
-
-  // Account 4
-  const u4 = process.env.GMAIL_USER_4 || '';
-  const p4 = (process.env.GMAIL_APP_PASSWORD_4 || '').replace(/\s+/g, '');
-  if (u4) {
-    accounts.push({
-      id: 'account4',
-      user: u4,
-      pass: p4,
-      active: Boolean(u4 && p4),
-      label: u4.split('@')[0]
-    });
-  }
-
-  return accounts;
-}
-
-// Create Nodemailer transporter for specific account or fallback
-function createTransporter(account = null) {
-  let user, pass;
-  if (account && account.user && account.pass) {
-    user = account.user;
-    pass = account.pass;
-  } else {
-    user = process.env.GMAIL_USER_1 || process.env.GMAIL_USER;
-    pass = (process.env.GMAIL_APP_PASSWORD_1 || getAppPassword()).replace(/\s+/g, '');
-  }
-
-  if (!user || !pass) {
-    throw new Error(`Gmail credentials are not configured for ${user || 'sender account'}`);
-  }
-
-  return nodemailer.createTransport({
+  const transporter = nodemailer.createTransport({
     service: 'gmail',
+    pool: true,
+    maxConnections: 3,
+    maxMessages: 100,
+    rateDelta: 1000,
+    rateLimit: 5,
     auth: { user, pass },
-    tls: {
-      rejectUnauthorized: false
-    }
+    connectionTimeout: 10000,
+    greetingTimeout: 10000,
+    socketTimeout: 30000
   });
+
+  transporterPool.set(cacheKey, transporter);
+  return transporter;
 }
 
 // Multer storage
@@ -200,10 +222,37 @@ const upload = multer({
 
 const EMAIL_REGEX = /^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$/;
 
-// Helper to find preloaded default resume
+// Clean raw company names (strip colons, categories, prefixes, and parentheses)
+function sanitizeCompanyName(company) {
+  if (!company || typeof company !== 'string') return 'your team';
+  let cleaned = company.trim();
+
+  // If there are colons (e.g., "Mysuru: Startup: Haptik", "Mangalore: Nimbus", "AI-driven logistics: Locata")
+  // The actual brand name is the last component
+  if (cleaned.includes(':')) {
+    const parts = cleaned.split(':').map(p => p.trim()).filter(Boolean);
+    if (parts.length > 0) {
+      cleaned = parts[parts.length - 1];
+    }
+  }
+
+  // Remove parenthetical noise like (Alternative), (YC W21), (formerly XYZ), etc.
+  cleaned = cleaned.replace(/\s*\([^)]*\)/g, '').trim();
+
+  // Remove common location prefix if any left (e.g. "Mysuru-based ...")
+  cleaned = cleaned.replace(/^(mysuru|bangalore|bengaluru|mumbai|pune|delhi|hyderabad|noida|gurgaon|chennai|mangalore|india)[\s\-]+(based\s+)?/i, '').trim();
+
+  return cleaned || company.trim();
+}
+
+// Pre-configured Resume Paths
+const FOREIGN_RESUME_PATH = RESUME_2026_TECH;
+
 const getDefaultResumePath = () => {
+  if (fs.existsSync(RESUME_2026_TECH)) return RESUME_2026_TECH;
   const pActive = path.join(DATA_DIR, 'active_resume.pdf');
   if (fs.existsSync(pActive)) return pActive;
+  if (fs.existsSync(RESUME_2027_INTERN)) return RESUME_2027_INTERN;
   const p1 = path.join(__dirname, '../Ketan_Resume.pdf');
   if (fs.existsSync(p1)) return p1;
   const p2 = path.join(__dirname, 'Ketan_Resume.pdf');
@@ -254,11 +303,12 @@ class CampaignEngine {
     this.isAutonomous = false;
     this.targetLocation = 'all'; // 'mumbai', 'remote', 'all'
     this.batchSize = 60; // 60 emails per batch
-    this.pauseDurationMs = 6 * 60 * 1000; // 6-minute cooldown break (Ketan constraint: strictly 6 min)
-    this.dailyLimitIndia = 250; // User target: 250 Indian tech companies / HRs
-    this.dailyLimitForeign = 150; // User target: 150 Foreign tech companies / HRs
-    this.dailyLimit = 400; // Total safe daily quota (100/account across 4 active senders)
-    this.currentAccountIndex = 0;
+    this.pauseDurationMs = 0; // ZERO BREAK by default: continuous non-stop dispatch
+
+
+
+    this.isExecutingBatch = false; // Mutex to prevent overlapping/concurrent batch loops
+    this.dryRunSender = '';
     this.activePayload = null; // { resume: { filename, buffer }, senderName, subject, message }
     this.queue = [];
     this.currentBatchNumber = 0;
@@ -275,51 +325,36 @@ class CampaignEngine {
     };
     this.recentLogs = [];
     this.liveLogs = [];
+    this.isAiDiscovering = false;
+    this.activeDiscoveryPromise = null;
+    this.waitingForLeads = false;
+    this.waitingForSenders = false;
+    this.limitReason = null;
+    this.nextSendAt = 0;
+    this.deadDomains = new Set();
   }
 
-  // Determine if lead is Indian vs Foreign
+  // Determine if lead is Indian vs Foreign using high-precision location router
   isIndianLead(lead) {
-    if (!lead) return false;
-    if (lead.region === 'india') return true;
-    if (lead.region === 'foreign') return false;
-    const type = (lead.type || '').toLowerCase();
-    const sourceDoc = (lead.sourceDoc || '').toLowerCase();
-    const domain = ((lead.email || '').split('@')[1] || '').toLowerCase();
-    const company = (lead.company || '').toLowerCase();
-
-    if (domain.endsWith('.in') || domain.endsWith('.co.in') || domain.endsWith('.org.in')) return true;
-    if (/mumbai|pune|bangalore|bengaluru|delhi|ncr|hyderabad|chennai|gurgaon|gurugram|noida|ahmedabad|kolkata|india/i.test(type)) return true;
-    if (/mumbai|pune|bangalore|bengaluru|delhi|ncr|hyderabad|chennai|gurgaon|gurugram|noida|ahmedabad|kolkata|india/i.test(sourceDoc)) return true;
-    if (/mumbai|pune|bangalore|bengaluru|delhi|ncr|hyderabad|chennai|gurgaon|gurugram|noida|ahmedabad|kolkata|india/i.test(company)) return true;
-    return false;
+    if (!lead) return true;
+    const classification = classifyLead(lead);
+    return classification.region === 'india';
   }
+
+  // Determine if lead should receive Remote/Foreign tech template + Ketan_Tiwari_TECH.pdf
+  shouldUseRemoteForeignTemplate(lead) {
+    if (!lead) return false;
+    const classification = classifyLead(lead);
+    return classification.tier === 'foreign';
+  }
+
+  get dailyLimit() { return campaignLimits(getSenderAccounts()).total; }
+  get dailyLimitIndia() { return campaignLimits(getSenderAccounts()).india; }
+  get dailyLimitForeign() { return campaignLimits(getSenderAccounts()).foreign; }
 
   // Count emails sent today broken down by 🇮🇳 India (250 goal) vs 🌍 Foreign (150 goal)
   getTodaySentCountsByRegion(accountUser = null) {
-    let india = 0;
-    let foreign = 0;
-    let total = 0;
-    try {
-      if (fs.existsSync(SENT_LOG_FILE)) {
-        const history = JSON.parse(fs.readFileSync(SENT_LOG_FILE, 'utf8') || '[]');
-        const todayStart = new Date();
-        todayStart.setHours(0, 0, 0, 0);
-        const startMs = todayStart.getTime();
-
-        for (const h of history) {
-          if (h.status !== 'sent' || !h.timestamp || new Date(h.timestamp).getTime() < startMs) continue;
-          if (accountUser && (h.senderAccount || '').toLowerCase() !== accountUser.toLowerCase()) continue;
-          total++;
-          const reg = h.region || (this.isIndianLead(h) ? 'india' : 'foreign');
-          if (reg === 'india') {
-            india++;
-          } else {
-            foreign++;
-          }
-        }
-      }
-    } catch (e) {}
-    return { india, foreign, total };
+    return sentLogManager.getTodaySentCountsByRegion(accountUser);
   }
 
   addLiveLog(tag, message, level = 'info') {
@@ -341,70 +376,25 @@ class CampaignEngine {
 
   // Count emails sent today (calendar day starting at local midnight 00:00:00), optionally filtered by sender account
   getTodaySentCount(accountUser = null) {
-    return this.getTodaySentCountsByRegion(accountUser).total;
+    return sentLogManager.getTodaySentCount(accountUser);
   }
 
   // Count emails sent in the last 24 hours to enforce Google's 500/day safety ceiling, optionally filtered by sender account
   get24hSentCount(accountUser = null) {
-    try {
-      if (fs.existsSync(SENT_LOG_FILE)) {
-        const history = JSON.parse(fs.readFileSync(SENT_LOG_FILE, 'utf8') || '[]');
-        const cutoff = Date.now() - 24 * 60 * 60 * 1000;
-        return history.filter(h => {
-          if (h.status !== 'sent' || !h.timestamp || new Date(h.timestamp).getTime() <= cutoff) return false;
-          if (accountUser) {
-            return (h.senderAccount || process.env.GMAIL_USER || '').toLowerCase() === accountUser.toLowerCase();
-          }
-          return true;
-        }).length;
-      }
-    } catch (e) {}
-    return 0;
+    return sentLogManager.get24hSentCount(accountUser);
   }
 
   // Get set of contacted companies and domains across ALL accounts to guarantee zero duplicate company outreach
   getContactedCompaniesAndDomains() {
-    const companies = new Set();
-    const domains = new Set();
-    try {
-      if (fs.existsSync(SENT_LOG_FILE)) {
-        const history = JSON.parse(fs.readFileSync(SENT_LOG_FILE, 'utf8') || '[]');
-        for (const item of history) {
-          // ANY attempted email (sent, bounced, skipped_invalid_domain, or failed) permanently locks company and domain!
-          if (item.company) {
-            const compClean = item.company.toLowerCase().trim();
-            if (compClean && compClean !== 'your team' && compClean !== 'your company') {
-              companies.add(compClean);
-            }
-          }
-          if (item.email && item.email.includes('@')) {
-            const d = item.email.split('@')[1].toLowerCase().trim();
-            if (d && !['gmail.com', 'yahoo.com', 'outlook.com', 'hotmail.com'].includes(d)) {
-              domains.add(d);
-            }
-          }
-        }
-      }
-    } catch (e) {}
-    return { companies, domains };
+    return sentLogManager.getContactedCompaniesAndDomains();
   }
 
-  // Get set of already processed emails (sent, bounced, or confirmed dead) to permanently prevent duplicate outreach
+  // Get set of already processed emails across ALL accounts (including all historical archives)
   getSentEmailsSet() {
-    try {
-      if (fs.existsSync(SENT_LOG_FILE)) {
-        const history = JSON.parse(fs.readFileSync(SENT_LOG_FILE, 'utf8') || '[]');
-        return new Set(
-          history
-            .map(item => (item.email || '').toLowerCase().trim())
-            .filter(Boolean)
-        );
-      }
-    } catch (e) {}
-    return new Set();
+    return sentLogManager.getSentEmailsSet();
   }
 
-  // Append a log entry to disk (deduplicating by email)
+  // Append a log entry to disk and update sentLogManager in real-time
   logResult(entry) {
     entry.timestamp = new Date().toISOString();
     if (!entry.sourceDoc) {
@@ -416,32 +406,12 @@ class CampaignEngine {
     this.recentLogs.unshift(entry);
     if (this.recentLogs.length > 100) this.recentLogs.pop();
 
-    try {
-      let history = [];
-      if (fs.existsSync(SENT_LOG_FILE)) {
-        history = JSON.parse(fs.readFileSync(SENT_LOG_FILE, 'utf8') || '[]');
-      }
-      const cleanEmail = (entry.email || '').toLowerCase().trim();
-      const existingIdx = history.findIndex(h => (h.email || '').toLowerCase().trim() === cleanEmail);
-      if (existingIdx >= 0) {
-        if (!entry.sourceDoc && history[existingIdx].sourceDoc) {
-          entry.sourceDoc = history[existingIdx].sourceDoc;
-        }
-        if (!entry.region && history[existingIdx].region) {
-          entry.region = history[existingIdx].region;
-        }
-        history[existingIdx] = entry;
-      } else {
-        history.push(entry);
-      }
-      fs.writeFileSync(SENT_LOG_FILE, JSON.stringify(history, null, 2), 'utf8');
-    } catch (e) {
-      console.error('Failed to update sent_log.json:', e);
-    }
+    // Immediately record to sentLogManager for instant cross-account deduplication
+    if (entry.status !== 'dry_run_sent' && entry.status !== 'skipped_duplicate') sentLogManager.recordEntry(entry);
   }
 
   // Start Campaign (Manual Contact List)
-  start(payload, recipientsList, batchSize = 60, pauseMinutes = 6, options = {}) {
+  start(payload, recipientsList, batchSize = 60, pauseMinutes = 0, options = {}) {
     if (this.status === 'running_batch' || this.status === 'waiting_pause') {
       throw new Error('A campaign is already actively running. Pause or stop it first.');
     }
@@ -452,13 +422,8 @@ class CampaignEngine {
 
     this.isAutonomous = false;
     this.dryRun = Boolean(options.dryRun);
-    const alreadySent = this.getSentEmailsSet();
-    
-    // Filter out already sent contacts and suppressed contacts
-    const unsentList = recipientsList.filter(r => {
-      const email = (r.email || '').toLowerCase().trim();
-      return EMAIL_REGEX.test(email) && !alreadySent.has(email) && !suppressionService.isSuppressed(email);
-    });
+    if (!Array.isArray(recipientsList)) throw new Error('Recipients must be an array.');
+    const { eligible: unsentList } = getCampaignReview(recipientsList);
 
     if (unsentList.length === 0) {
       throw new Error('All selected contacts have already been sent emails or are suppressed! No unsent recipients.');
@@ -467,7 +432,7 @@ class CampaignEngine {
     this.activePayload = payload;
     this.queue = unsentList;
     this.batchSize = parseInt(batchSize, 10) || 60;
-    this.pauseDurationMs = (parseInt(pauseMinutes, 10) || 6) * 60 * 1000;
+    this.pauseDurationMs = (pauseMinutes !== undefined && pauseMinutes !== null) ? (parseInt(pauseMinutes, 10) * 60 * 1000) : 0;
     this.currentBatchNumber = 0;
     this.totalBatches = Math.ceil(this.queue.length / this.batchSize);
     this.isCancelled = false;
@@ -496,19 +461,27 @@ class CampaignEngine {
       const regionCounts = this.getTodaySentCountsByRegion();
 
       const { companies: contactedComps, domains: contactedDoms } = this.getContactedCompaniesAndDomains();
-      const inQueueDomains = new Set(this.queue.map(q => (q.email || '').split('@')[1]?.toLowerCase().trim()).filter(Boolean));
+      const inQueueDomains = new Set(this.queue.flatMap(lead => outreach.outreachKeys(lead))
+        .filter(key => key.startsWith('domain:')).map(key => key.slice(7)));
       const inQueueCompanies = new Set(this.queue.map(q => (q.company || '').toLowerCase().trim()).filter(Boolean));
 
       const allContactedDomains = new Set([...contactedDoms, ...inQueueDomains]);
       const allContactedCompanies = new Set([...contactedComps, ...inQueueCompanies]);
+      const queuedKeys = new Set(this.queue.flatMap(lead => outreach.outreachKeys(lead)));
 
       const isCandidateFresh = (lead) => {
         if (!lead || !lead.email) return false;
         const em = (lead.email || '').toLowerCase().trim();
         const d = (em.split('@')[1] || '').toLowerCase().trim();
-        const comp = (lead.company || '').toLowerCase().trim();
+        const comp = sanitizeCompanyName(lead.company || '').toLowerCase().trim();
+        const identity = { ...lead, displayCompany: comp };
+        if (outreach.duplicate(identity) || outreach.outreachKeys(identity).some(key => queuedKeys.has(key))) return false;
         if (combinedContacted.has(em)) return false;
+        const apex = sanitizeApexDomain(d);
         if (d && allContactedDomains.has(d)) return false;
+        if (d && this.deadDomains && this.deadDomains.has(d)) return false;
+        if (apex && allContactedDomains.has(apex)) return false;
+        if (apex && this.deadDomains && this.deadDomains.has(apex)) return false;
         if (comp && comp !== 'your team' && comp !== 'your company' && allContactedCompanies.has(comp)) return false;
         if (suppressionService.isSuppressed(em)) return false;
         return true;
@@ -517,11 +490,14 @@ class CampaignEngine {
       let newLeads = [];
       const acceptLead = (lead) => {
         newLeads.push(lead);
+        outreach.outreachKeys({ ...lead, displayCompany: sanitizeCompanyName(lead.company) })
+          .forEach(key => queuedKeys.add(key));
         const em = (lead.email || '').toLowerCase().trim();
-        const d = (em.split('@')[1] || '').toLowerCase().trim();
-        const comp = (lead.company || '').toLowerCase().trim();
+        const comp = sanitizeCompanyName(lead.company || '').toLowerCase().trim();
         combinedContacted.add(em);
-        if (d) allContactedDomains.add(d);
+        for (const key of outreach.outreachKeys(lead)) {
+          if (key.startsWith('domain:')) allContactedDomains.add(key.slice(7));
+        }
         if (comp && comp !== 'your team' && comp !== 'your company') allContactedCompanies.add(comp);
       };
 
@@ -533,12 +509,22 @@ class CampaignEngine {
 
       let targetIndia = 0;
       let targetForeign = 0;
+      const usableInQueue = (remainingForeign <= 0) ? inQueueIndia : ((remainingIndia <= 0) ? inQueueForeign : this.queue.length);
+      const countToFill = Math.max(0, countNeeded - usableInQueue);
 
-      if (remainingIndia > 0 && inQueueIndia < 45) {
-        targetIndia = Math.min(remainingIndia - inQueueIndia, 45);
-      }
-      if (remainingForeign > 0 && inQueueForeign < 30) {
-        targetForeign = Math.min(remainingForeign - inQueueForeign, 30);
+      if (remainingForeign <= 0) {
+        targetIndia = Math.min(remainingIndia - inQueueIndia, countToFill);
+        targetForeign = 0;
+      } else if (remainingIndia <= 0) {
+        targetIndia = 0;
+        targetForeign = Math.min(remainingForeign - inQueueForeign, countToFill);
+      } else {
+        const half = Math.ceil(countToFill / 2);
+        targetForeign = Math.min(remainingForeign - inQueueForeign, half);
+        targetIndia = Math.min(remainingIndia - inQueueIndia, countToFill - targetForeign);
+        if (targetIndia < (countToFill - targetForeign) && remainingForeign > (inQueueForeign + targetForeign)) {
+          targetForeign = Math.min(remainingForeign - inQueueForeign, countToFill - targetIndia);
+        }
       }
 
       // 1. Gather Foreign leads from foreign directory
@@ -552,8 +538,90 @@ class CampaignEngine {
         }
       }
 
-      // 2. Gather Indian leads from company directory
-      if (targetIndia > 0) {
+      // 2a. Gather verified Indian leads from fresh_indian_verified_pool.json (Priority 1: DNS MX Verified, 100% Uncontacted)
+      const freshPoolPath = path.join(DATA_DIR, 'fresh_indian_verified_pool.json');
+      if (targetIndia > 0 && fs.existsSync(freshPoolPath)) {
+        try {
+          const freshPool = JSON.parse(fs.readFileSync(freshPoolPath, 'utf8') || '[]');
+          for (const item of freshPool) {
+            if (newLeads.filter(l => this.isIndianLead(l)).length >= targetIndia) break;
+            const comp = sanitizeCompanyName(item.company || '');
+            const d = (item.domain || '').toLowerCase().trim();
+            const em = (item.email || `careers@${d}`).toLowerCase().trim();
+            const cand = {
+              company: comp,
+              email: em,
+              name: `${comp} Talent Team`,
+              type: item.location || item.type || 'Bengaluru',
+              industry: item.industry || 'AI & Software Engineering',
+              region: 'india',
+              sourceDoc: 'Fresh Verified Tech Pool (🇮🇳 India)'
+            };
+            if (isCandidateFresh(cand)) {
+              acceptLead(cand);
+            }
+          }
+        } catch (e) {
+          console.warn('[REPLENISH] Fresh verified pool error:', e.message);
+        }
+      }
+
+      // 2a-bis. Gather previously AI-discovered & web-verified leads (India & Foreign)
+      const aiPoolPath = path.join(DATA_DIR, 'ai_discovered_verified_pool.json');
+      if (fs.existsSync(aiPoolPath)) {
+        try {
+          const aiPool = JSON.parse(fs.readFileSync(aiPoolPath, 'utf8') || '[]');
+          for (const item of aiPool) {
+            if (newLeads.length >= countToFill) break;
+            const em = (item.email || '').toLowerCase().trim();
+            if (!em) continue;
+            const comp = sanitizeCompanyName(item.company || em.split('@')[1]?.split('.')[0] || '');
+            const cand = {
+              company: comp,
+              email: em,
+              name: item.name || `${comp} Talent Team`,
+              type: item.type || (item.region === 'foreign' ? 'Remote' : 'India'),
+              region: item.region,
+              sourceUrl: item.sourceUrl || '',
+              sourceDoc: item.sourceDoc || 'AI Discovered & Verified Pool'
+            };
+            const isInd = this.isIndianLead(cand);
+            if (isInd && (remainingIndia <= 0 || newLeads.filter(l => this.isIndianLead(l)).length >= targetIndia)) continue;
+            if (!isInd && (remainingForeign <= 0 || newLeads.filter(l => !this.isIndianLead(l)).length >= targetForeign)) continue;
+            if (isCandidateFresh(cand)) {
+              acceptLead(cand);
+            }
+          }
+        } catch (e) {
+          console.warn('[REPLENISH] AI verified pool error:', e.message);
+        }
+      }
+
+      // 2b. Gather verified Indian leads from hr_contacts.json (Real Named HR Contacts)
+      if (targetIndia > 0 && fs.existsSync(CONTACTS_FILE)) {
+        try {
+          const verifiedHrList = getCachedHrContacts(CONTACTS_FILE);
+          for (const hr of verifiedHrList) {
+            if (newLeads.filter(l => this.isIndianLead(l)).length >= targetIndia) break;
+            const cand = {
+              email: (hr.email || '').toLowerCase().trim(),
+              name: hr.name || `${hr.company || 'Tech'} Talent Team`,
+              company: hr.company || 'Tech Company',
+              sourceDoc: 'Verified HR Database (Individual Contact)',
+              region: 'india'
+            };
+            if (isCandidateFresh(cand)) {
+              acceptLead(cand);
+            }
+          }
+        } catch (e) {
+          console.warn('[REPLENISH] Error reading hr_contacts.json:', e.message);
+        }
+      }
+
+      // 2b. Gather Indian leads from company directory as secondary fallback
+      let currentIndCount = newLeads.filter(l => this.isIndianLead(l)).length;
+      if (currentIndCount < targetIndia) {
         const indianCandidates = getFreshCandidates(this.targetLocation || 'all', combinedContacted, allContactedCompanies, allContactedDomains);
         for (const ind of indianCandidates) {
           if (newLeads.filter(l => this.isIndianLead(l)).length >= targetIndia) break;
@@ -563,42 +631,151 @@ class CampaignEngine {
         }
       }
 
-      // 3. Fallback to Mistral AI if directories needed more leads
-      const currentIndiaCount = newLeads.filter(l => this.isIndianLead(l)).length;
-      const currentForeignCount = newLeads.filter(l => !this.isIndianLead(l)).length;
-      const needMoreIndia = targetIndia - currentIndiaCount;
-      const needMoreForeign = targetForeign - currentForeignCount;
-
-      if ((needMoreIndia > 0 || needMoreForeign > 0) && (remainingIndia > 0 || remainingForeign > 0)) {
-        try {
-          const regionToDiscover = (needMoreIndia > 0 && needMoreForeign > 0)
-            ? 'all'
-            : (needMoreIndia > 0 ? 'india' : 'foreign');
-          const aiLeads = await discoverCompaniesViaMistral({
-            countNeeded: Math.max(25, needMoreIndia + needMoreForeign),
-            region: regionToDiscover,
-            onProgress: (tag, msg, style) => this.addLiveLog(tag, msg, style)
-          });
-          if (aiLeads && aiLeads.length > 0) {
-            for (const lead of aiLeads) {
-              if (isCandidateFresh(lead)) {
-                acceptLead(lead);
+      // 2c. Gather from verified fresh curated company pools (opportunities.json, fresh_500_curated.json, verified_500_indian_startups.json)
+      currentIndCount = newLeads.filter(l => this.isIndianLead(l)).length;
+      if (currentIndCount < targetIndia) {
+        const HR_ALIASES = ['careers', 'hr', 'jobs', 'talent', 'hiring'];
+        
+        // 2c.1: Opportunities radar companies
+        const oppPath = path.join(DATA_DIR, 'opportunities.json');
+        if (fs.existsSync(oppPath)) {
+          try {
+            const oppList = JSON.parse(fs.readFileSync(oppPath, 'utf8') || '[]');
+            for (const o of oppList) {
+              if (newLeads.filter(l => this.isIndianLead(l)).length >= targetIndia) break;
+              const cleanName = sanitizeCompanyName(o.company || '');
+              const host = (o.directApplyUrl || o.sourceUrl || '').split('/')[2]?.replace('www.', '').toLowerCase().trim();
+              const domain = (host && !host.includes('linkedin') && !host.includes('greenhouse') && !host.includes('wellfound') && !host.includes('naukri'))
+                ? host
+                : (cleanName.toLowerCase().replace(/[^a-z0-9]/g, '') + '.com');
+              
+              for (const alias of HR_ALIASES) {
+                const cand = {
+                  company: cleanName,
+                  email: `${alias}@${domain}`,
+                  name: `${cleanName} Talent Team`,
+                  type: o.location || 'Mumbai / India',
+                  region: 'india',
+                  sourceDoc: `Verified Opportunity Radar (${o.platform || 'Direct ATS'})`
+                };
+                if (isCandidateFresh(cand)) {
+                  acceptLead(cand);
+                  break;
+                }
               }
             }
+          } catch (e) {
+            console.warn('[REPLENISH] Opportunities replenish error:', e.message);
           }
-        } catch (aiErr) {
-          console.warn('Mistral AI discovery replenish warning:', aiErr.message);
+        }
+
+        // 2c.2: Curated Indian Tech Companies (fresh_500_curated.json)
+        currentIndCount = newLeads.filter(l => this.isIndianLead(l)).length;
+        if (currentIndCount < targetIndia) {
+          const curatedFiles = [
+            path.join(DATA_DIR, 'fresh_500_curated.json'),
+            path.join(__dirname, 'scripts', 'verified_500_indian_startups.json'),
+            path.join(__dirname, 'scripts', 'all_500_new_verified.json')
+          ];
+          for (const cFile of curatedFiles) {
+            if (newLeads.filter(l => this.isIndianLead(l)).length >= targetIndia) break;
+            if (!fs.existsSync(cFile)) continue;
+            try {
+              const cList = JSON.parse(fs.readFileSync(cFile, 'utf8') || '[]');
+              for (const item of cList) {
+                if (newLeads.filter(l => this.isIndianLead(l)).length >= targetIndia) break;
+                const d = (item.domain || '').toLowerCase().trim();
+                const comp = sanitizeCompanyName(item.company || '');
+                if (!d) continue;
+
+                for (const alias of HR_ALIASES) {
+                  const cand = {
+                    company: comp,
+                    email: `${alias}@${d}`,
+                    name: `${comp} Talent Team`,
+                    type: item.type || 'Bengaluru',
+                    region: 'india',
+                    sourceDoc: 'Curated Verified Tech Pool (🇮🇳 India)'
+                  };
+                  if (isCandidateFresh(cand)) {
+                    acceptLead(cand);
+                    break;
+                  }
+                }
+              }
+            } catch (e) {
+              console.warn('[REPLENISH] Curated pool error:', e.message);
+            }
+          }
         }
       }
 
-      // 4. Interleave Indian & Foreign leads for balanced batch distribution (~62.5% India, ~37.5% Foreign)
+      // 2d. Top-up from unverified_leads.json reserve (4,900+ ready candidates)
+      if (newLeads.length < countToFill) {
+        try {
+          const unvPath = path.join(DATA_DIR, 'unverified_leads.json');
+          if (fs.existsSync(unvPath)) {
+            const unvList = getCachedUnverifiedLeads(unvPath);
+            const shuffledUnv = [...unvList].sort(() => 0.5 - Math.random());
+            for (const item of shuffledUnv) {
+              if (newLeads.length >= countToFill) break;
+              const domain = (item.domain || '').toLowerCase().trim();
+              const comp = sanitizeCompanyName(item.company || domain.split('.')[0]);
+              if (!domain) continue;
+
+              const itemLocation = (item.location || item.type || '').trim();
+              const testCand = { company: comp, domain, email: `careers@${domain}`, type: itemLocation, sourceUrl: item.sourceUrl || '' };
+              const isInd = this.isIndianLead(testCand);
+              
+              if (isInd && (remainingIndia <= 0 || newLeads.filter(l => this.isIndianLead(l)).length >= targetIndia)) continue;
+              if (!isInd && (remainingForeign <= 0 || newLeads.filter(l => !this.isIndianLead(l)).length >= targetForeign)) continue;
+
+              const aliases = isInd ? ['careers', 'hr', 'jobs'] : ['careers', 'jobs', 'talent'];
+              for (const alias of aliases) {
+                const em = `${alias}@${domain}`;
+                const cand = {
+                  company: comp,
+                  email: em,
+                  name: `${comp} Talent Team`,
+                  type: itemLocation || (isInd ? 'India' : 'Remote'),
+                  sourceUrl: item.sourceUrl || '',
+                  region: isInd ? 'india' : 'foreign',
+                  sourceDoc: `Autonomous Reserve (${isInd ? '🇮🇳 India' : '🌍 Foreign'})`
+                };
+                if (isCandidateFresh(cand)) {
+                  acceptLead(cand);
+                  break;
+                }
+              }
+            }
+          }
+        } catch (e) {
+          console.warn('[REPLENISH] Reserve replenish error:', e.message);
+        }
+      }
+
+      // 3. Discovery Integration: Launch/track shared promise so discovered leads flow directly into queue
+      const currentIndiaCount = newLeads.filter(l => this.isIndianLead(l)).length;
+      const currentForeignCount = newLeads.filter(l => !this.isIndianLead(l)).length;
+      const needMoreIndia = Math.max(0, targetIndia - currentIndiaCount);
+      const needMoreForeign = Math.max(0, targetForeign - currentForeignCount);
+
+      if (!this.isAiDiscovering && newLeads.length < Math.min(countNeeded, 15) && (needMoreIndia > 0 || needMoreForeign > 0) && (remainingIndia > 0 || remainingForeign > 0)) {
+        const regionToDiscover = (needMoreIndia > 0 && needMoreForeign > 0) ? 'all' : (needMoreIndia > 0 ? 'india' : 'foreign');
+        this.startAiDiscovery({
+          countNeeded: Math.max(50, needMoreIndia + needMoreForeign),
+          region: regionToDiscover
+        });
+      }
+
+      // 4. Interleave Indian & Foreign leads for 50/50 balanced distribution
       const ind = newLeads.filter(l => this.isIndianLead(l));
       const frg = newLeads.filter(l => !this.isIndianLead(l));
       const interleaved = [];
       let i = 0, j = 0;
       while (i < ind.length || j < frg.length) {
-        for (let k = 0; k < 5 && i < ind.length; k++) interleaved.push(ind[i++]);
-        for (let k = 0; k < 3 && j < frg.length; k++) interleaved.push(frg[j++]);
+        if (j < frg.length) interleaved.push(frg[j++]);
+        if (i < ind.length) interleaved.push(ind[i++]);
       }
 
       this.queue.push(...interleaved);
@@ -612,6 +789,75 @@ class CampaignEngine {
       console.error('Autonomous replenish error:', err.message);
     }
     return 0;
+  }
+
+  // Shared AI Discovery runner: streams verified leads straight into queue and exposes awaitable promise
+  startAiDiscovery({ countNeeded = 50, region = 'all' } = {}) {
+    if (this.activeDiscoveryPromise) {
+      return this.activeDiscoveryPromise;
+    }
+
+    this.isAiDiscovering = true;
+    const enqueueDiscoveredLead = (lead) => {
+      if (!lead || !lead.email) return false;
+      const em = (lead.email || '').toLowerCase().trim();
+      const d = (em.split('@')[1] || '').toLowerCase().trim();
+      const apex = sanitizeApexDomain(d);
+      const comp = sanitizeCompanyName(lead.company || '').toLowerCase().trim();
+      if (this.deadDomains && ((d && this.deadDomains.has(d)) || (apex && this.deadDomains.has(apex)))) return false;
+
+      const alreadySent = this.getSentEmailsSet();
+      const { companies: contactedComps, domains: contactedDoms } = this.getContactedCompaniesAndDomains();
+      if (alreadySent.has(em) || suppressionService.isSuppressed(em)) return false;
+      if ((d && contactedDoms.has(d)) || (apex && contactedDoms.has(apex))) return false;
+      if (comp && comp !== 'your team' && comp !== 'your company' && contactedComps.has(comp)) return false;
+      if (this.queue.some(q => (q.email || '').toLowerCase().trim() === em)) return false;
+
+      this.queue.push(lead);
+      if (this.waitingForLeads && this.status === 'waiting_pause') {
+        const sent = this.getTodaySentCountsByRegion();
+        const hasCapacity = this.isIndianLead(lead) ? sent.india < this.dailyLimitIndia : sent.foreign < this.dailyLimitForeign;
+        if (hasCapacity) {
+          clearTimeout(this.timerId);
+          this.waitingForLeads = false;
+          setImmediate(() => {
+            if (this.status === 'waiting_pause') this.runNextBatch();
+          });
+        }
+      }
+      return true;
+    };
+
+    this.activeDiscoveryPromise = (async () => {
+      try {
+        const discovered = await discoverCompaniesViaMistral({
+          countNeeded,
+          region,
+          onProgress: (tag, msg, style) => this.addLiveLog(tag, msg, style),
+          onLeadFound: (lead) => {
+            if (enqueueDiscoveredLead(lead)) {
+              this.saveState();
+            }
+          }
+        });
+        let addedCount = 0;
+        if (Array.isArray(discovered)) {
+          for (const lead of discovered) {
+            if (enqueueDiscoveredLead(lead)) addedCount++;
+          }
+        }
+        if (addedCount > 0) this.saveState();
+        return Array.isArray(discovered) ? discovered.length : 0;
+      } catch (aiErr) {
+        console.warn('[AI-DISCOVER] Discovery warning:', aiErr.message);
+        return 0;
+      } finally {
+        this.isAiDiscovering = false;
+        this.activeDiscoveryPromise = null;
+      }
+    })();
+
+    return this.activeDiscoveryPromise;
   }
 
   // Background discovery executed during cooldown breaks: Guarantees fresh verified leads
@@ -640,17 +886,18 @@ class CampaignEngine {
     if (!payload.resume || !payload.resume.buffer) {
       throw new Error('Resume PDF attachment is required.');
     }
+    if (!getSenderAccounts().some(account => account.active)) {
+      throw new Error('Connect a Gmail sender before starting outreach.');
+    }
 
     this.isAutonomous = true;
     this.dryRun = Boolean(options.dryRun);
     this.targetLocation = options.location || 'all';
     this.batchSize = parseInt(options.batchSize, 10) || 60;
-    this.pauseDurationMs = (parseInt(options.pauseMinutes, 10) || 6) * 60 * 1000;
-    const activeAccs = getSenderAccounts().filter(a => a.active);
-    const safeDailyQuota = Math.max(400, (activeAccs.length || 1) * 100);
-    this.dailyLimit = options.dailyLimit && parseInt(options.dailyLimit, 10) >= safeDailyQuota ? parseInt(options.dailyLimit, 10) : safeDailyQuota;
-    this.dailyLimitIndia = 250;
-    this.dailyLimitForeign = 150;
+    this.pauseDurationMs = (options.pauseMinutes !== undefined && options.pauseMinutes !== null) ? (parseInt(options.pauseMinutes, 10) * 60 * 1000) : 0;
+
+
+
     this.activePayload = payload;
     const regionCounts = this.getTodaySentCountsByRegion();
     const sentToday = regionCounts.total;
@@ -667,7 +914,7 @@ class CampaignEngine {
     const { companies: contactedComps, domains: contactedDoms } = this.getContactedCompaniesAndDomains();
     const freshIndian = getFreshCandidates(this.targetLocation, alreadySent, contactedComps, contactedDoms)
       .filter(r => !suppressionService.isSuppressed(r.email))
-      .slice(0, 50);
+      .slice(0, 80);
 
     const freshForeign = getFreshForeignCandidates(alreadySent, 35, contactedComps, contactedDoms)
       .filter(r => !suppressionService.isSuppressed(r.email));
@@ -695,145 +942,199 @@ class CampaignEngine {
 
   // Run next batch of valid deliverable emails
   async runNextBatch() {
-    // If autonomous and queue has fewer than batchSize candidates, replenish from directory
-    if (this.isAutonomous && this.queue.length < this.batchSize) {
-      const added = await this.replenishAutonomousQueue(this.batchSize);
-      if (added > 0) {
-        this.addLiveLog('DISCOVER', `Found and pre-verified ${added} additional fresh startup targets. Added to queue.`, 'info');
-      }
-    }
-
-    if (this.isCancelled || (!this.isAutonomous && this.queue.length === 0)) {
-      this.status = 'completed';
-      this.nextBatchRunTime = null;
-      this.addLiveLog('FINISH', 'Outreach queue finished.', 'info');
-      console.log('[CAMPAIGN FINISHED] All queued recipients processed.');
+    if (this.isExecutingBatch) {
+      console.log('[MUTEX] Batch execution already in progress, skipping concurrent invocation.');
       return;
     }
+    this.isExecutingBatch = true;
+    this.waitingForLeads = false;
+    this.waitingForSenders = false;
+    this.limitReason = null;
 
-    this.status = 'running_batch';
-    this.currentBatchNumber++;
-    this.sentInCurrentBatch = 0;
-    this.nextBatchRunTime = null;
-
-    let transporter;
     try {
-      transporter = createTransporter();
-    } catch (err) {
-      console.error('Transporter creation failed:', err.message);
-      this.addLiveLog('ERROR', `SMTP Transporter failed: ${err.message}`, 'danger');
-      this.status = 'paused';
-      return;
-    }
-
-    let sentInThisBatch = 0;
-    let consecutiveEmptyReplenish = 0;
-    this.addLiveLog('BATCH', `Starting Batch ${this.currentBatchNumber}: Targeting ${this.batchSize} verified sends...`, 'info');
-
-    while ((this.queue.length > 0 || this.isAutonomous) && sentInThisBatch < this.batchSize) {
-      if (this.isCancelled) {
-        this.addLiveLog('STOP', 'Campaign cancelled by user.', 'warning');
-        this.status = 'stopped';
-        return;
-      }
-
-      // Safety guard 1: Strictly enforce today's calendar-day quota across accounts & Dual Targets (250 India + 150 Foreign = 400 Total)
-      const activeAccounts = getSenderAccounts().filter(a => a.active);
-      const effectiveDailyLimit = Math.max(this.dailyLimit || 400, (activeAccounts.length || 1) * 100);
-      const regCounts = this.getTodaySentCountsByRegion();
-      const sentToday = regCounts.total;
-
-      if (sentToday >= effectiveDailyLimit || (regCounts.india >= this.dailyLimitIndia && regCounts.foreign >= this.dailyLimitForeign)) {
-        this.status = 'daily_limit_reached';
-        this.addLiveLog('LIMIT', `🛑 Today's safe goal of ${effectiveDailyLimit} emails (🇮🇳 ${regCounts.india}/${this.dailyLimitIndia} India + 🌍 ${regCounts.foreign}/${this.dailyLimitForeign} Foreign) reached across ${activeAccounts.length} sender accounts. Pausing to preserve Gmail account health.`, 'success');
-        this.saveState();
-        return;
-      }
-
-      // Safety guard 2: Hard rolling 24-hour ceiling per account
-      const sent24h = this.get24hSentCount();
-      const ROLLING_24H_HARD_LIMIT = Math.max(400, (activeAccounts.length || 1) * 350);
-      if (sent24h >= ROLLING_24H_HARD_LIMIT) {
-        this.status = 'daily_limit_reached';
-        this.addLiveLog('LIMIT', `🛑 Rolling 24-hour safety ceiling reached (${sent24h}/${ROLLING_24H_HARD_LIMIT} in last 24h). Pausing engine until older sends roll off.`, 'warning');
-        this.saveState();
-        return;
-      }
-
-      // If queue is empty in autonomous mode, attempt to refill dynamically
-      if (this.queue.length === 0 && this.isAutonomous) {
-        this.addLiveLog('DISCOVER', `🔍 Queue reached 0. Autonomously discovering next fresh tech startup targets...`, 'info');
+      // If autonomous and queue has fewer than batchSize candidates, replenish from directory
+      if (this.isAutonomous && this.pauseDurationMs > 0 && this.queue.length < this.batchSize) {
         const added = await this.replenishAutonomousQueue(this.batchSize);
-        if (added === 0) {
-          consecutiveEmptyReplenish++;
-          if (consecutiveEmptyReplenish >= 2) {
-            this.addLiveLog('BREAK', 'All currently available candidate targets have been processed. Scheduling cooldown break before next discovery sweep...', 'info');
-            break;
+        if (added > 0) {
+          this.addLiveLog('DISCOVER', `Found and pre-verified ${added} additional fresh startup targets. Added to queue.`, 'info');
+        }
+      }
+
+      if (this.isCancelled || (!this.isAutonomous && this.queue.length === 0)) {
+        this.status = 'completed';
+        this.nextBatchRunTime = null;
+        this.addLiveLog('FINISH', 'Outreach queue finished.', 'info');
+        console.log('[CAMPAIGN FINISHED] All queued recipients processed.');
+        return;
+      }
+
+      this.status = 'running_batch';
+      const liveCounts = this.getTodaySentCountsByRegion();
+      this.currentBatchNumber = Math.max(1, Math.floor(liveCounts.total / (this.batchSize || 60)) + 1);
+      this.sentInCurrentBatch = 0;
+      this.nextBatchRunTime = null;
+
+      let sentInThisBatch = this.sentInCurrentBatch || 0;
+      let consecutiveEmptyReplenish = 0;
+      this.addLiveLog('BATCH', `Starting Batch ${this.currentBatchNumber}: Targeting ${this.batchSize} verified sends...`, 'info');
+
+      while ((this.queue.length > 0 || this.isAutonomous) && sentInThisBatch < this.batchSize) {
+        if (this.status === 'paused') return;
+        if (this.isCancelled) {
+          this.addLiveLog('STOP', 'Campaign cancelled by user.', 'warning');
+          this.status = 'stopped';
+          return;
+        }
+
+        const activeAccounts = getSenderAccounts().filter(a => a.active);
+        if (!activeAccounts.length) {
+          this.status = 'paused';
+          this.waitingForSenders = true;
+          this.addLiveLog('ERROR', 'Connect a Gmail sender before starting outreach.', 'warning');
+          this.saveState();
+          return;
+        }
+
+        // Apply the current sender capacity to the two campaign regions.
+        const regCounts = this.getTodaySentCountsByRegion();
+        const canSendIndia = regCounts.india < this.dailyLimitIndia;
+        const canSendForeign = regCounts.foreign < this.dailyLimitForeign;
+
+        if (!canSendIndia && !canSendForeign) {
+          this.status = 'daily_limit_reached';
+          this.waitingForSenders = true;
+          this.limitReason = 'app_daily_quota';
+          this.addLiveLog('LIMIT', `🛑 Today's safe goal of ${this.dailyLimit} emails (🇮🇳 ${regCounts.india}/${this.dailyLimitIndia} India + 🌍 ${regCounts.foreign}/${this.dailyLimitForeign} Foreign) reached. Pausing to preserve Gmail account health.`, 'success');
+          this.saveState();
+          return;
+        }
+
+        if (!activeAccounts.some(account => !account.providerLimitedUntil && this.getTodaySentCount(account.user) < account.limit)) {
+          this.status = 'daily_limit_reached';
+          this.waitingForSenders = true;
+          this.limitReason = activeAccounts.some(account => account.providerLimitedUntil) ? 'gmail_sender_limit' : 'app_sender_quota';
+          this.addLiveLog('LIMIT', this.limitReason === 'gmail_sender_limit' ? 'Gmail has temporarily limited the remaining sender capacity.' : 'All senders reached their configured daily limits.', 'warning');
+          this.saveState();
+          return;
+        }
+
+        // Safety guard 2: Hard rolling 24-hour ceiling across multi-account pool (allows 300/day without false choke)
+        const sent24h = this.get24hSentCount();
+        const ROLLING_24H_HARD_LIMIT = Math.max(600, (activeAccounts.length || 1) * 250);
+        if (sent24h >= ROLLING_24H_HARD_LIMIT) {
+          this.status = 'daily_limit_reached';
+          this.limitReason = 'rolling_quota';
+          this.addLiveLog('LIMIT', `🛑 Rolling 24-hour safety ceiling reached (${sent24h}/${ROLLING_24H_HARD_LIMIT} in last 24h). Pausing engine until older sends roll off.`, 'warning');
+          this.saveState();
+          return;
+        }
+
+        // If queue is empty in autonomous mode, attempt to refill dynamically and await active AI discovery
+        if (this.queue.length === 0 && this.isAutonomous && this.pauseDurationMs === 0) {
+          if (!this.activeDiscoveryPromise) {
+            await this.replenishAutonomousQueue(this.batchSize);
+            if (this.queue.length === 0) {
+              const region = canSendIndia && canSendForeign ? 'all' : canSendIndia ? 'india' : 'foreign';
+              this.startAiDiscovery({ countNeeded: Math.max(50, this.batchSize - sentInThisBatch), region });
+            }
           }
-          await new Promise(r => setTimeout(r, 1000));
+          if (this.queue.length === 0) break;
+        }
+
+        if (this.queue.length === 0 && this.isAutonomous) {
+          this.addLiveLog('DISCOVER', `🔍 Queue reached 0. Autonomously discovering next fresh tech startup targets...`, 'info');
+          let added = await this.replenishAutonomousQueue(this.batchSize);
+          if (added === 0 && this.queue.length === 0) {
+            if (this.activeDiscoveryPromise) {
+              this.addLiveLog('DISCOVER', `⏳ Waiting for active Tavily + AI web crawler to finish verifying new leads...`, 'info');
+              await this.activeDiscoveryPromise;
+              added = await this.replenishAutonomousQueue(this.batchSize);
+            } else {
+              const discRegion = (canSendIndia && canSendForeign) ? 'all' : (canSendIndia ? 'india' : 'foreign');
+              await this.startAiDiscovery({ countNeeded: Math.max(50, this.batchSize - sentInThisBatch), region: discRegion });
+              added = this.queue.length > 0 ? this.queue.length : await this.replenishAutonomousQueue(this.batchSize);
+            }
+          }
+          if (added === 0 && this.queue.length === 0) {
+            consecutiveEmptyReplenish++;
+            if (consecutiveEmptyReplenish >= 2) {
+              this.addLiveLog('BREAK', 'All currently cached targets checked. Waiting briefly for fresh AI discovery cycle...', 'info');
+              break;
+            }
+            await new Promise(r => setTimeout(r, 1000));
+          } else {
+            consecutiveEmptyReplenish = 0;
+          }
+        }
+
+        if (this.queue.length === 0) break;
+
+        // Unblock queue: Drop leads belonging to capped region so queue never freezes active sends
+        if (!canSendForeign || !canSendIndia) {
+          this.queue = this.queue.filter(q => {
+            const isInd = this.isIndianLead(q);
+            return (isInd && canSendIndia) || (!isInd && canSendForeign);
+          });
+        }
+
+        let leadIndex = -1;
+        const remainingInd = Math.max(0, this.dailyLimitIndia - regCounts.india);
+        const remainingFrg = Math.max(0, this.dailyLimitForeign - regCounts.foreign);
+
+        // Balanced selection: Prioritize region furthest behind on its goal percentage
+        const pctInd = remainingInd / Math.max(1, this.dailyLimitIndia);
+        const pctFrg = remainingFrg / Math.max(1, this.dailyLimitForeign);
+        const preferForeign = canSendForeign && (!canSendIndia || pctFrg >= pctInd);
+
+        if (preferForeign) {
+          leadIndex = this.queue.findIndex(item => !this.isIndianLead(item));
+          if (leadIndex === -1 && canSendIndia) {
+            leadIndex = this.queue.findIndex(item => this.isIndianLead(item));
+          }
         } else {
-          consecutiveEmptyReplenish = 0;
+          leadIndex = this.queue.findIndex(item => this.isIndianLead(item));
+          if (leadIndex === -1 && canSendForeign) {
+            leadIndex = this.queue.findIndex(item => !this.isIndianLead(item));
+          }
         }
-      }
 
-      if (this.queue.length === 0) break;
-
-      // Select candidate that fits remaining quota for India (<250) vs Foreign (<150)
-      const canSendIndia = regCounts.india < this.dailyLimitIndia;
-      const canSendForeign = regCounts.foreign < this.dailyLimitForeign;
-
-      let leadIndex = -1;
-      for (let idx = 0; idx < this.queue.length; idx++) {
-        const item = this.queue[idx];
-        const isInd = this.isIndianLead(item);
-        if (isInd && canSendIndia) {
-          leadIndex = idx;
-          break;
-        }
-        if (!isInd && canSendForeign) {
-          leadIndex = idx;
-          break;
-        }
-      }
-
-      if (leadIndex === -1) {
-        if (this.isAutonomous) {
-          const added = await this.replenishAutonomousQueue(this.batchSize);
-          if (added > 0) {
-            for (let idx = 0; idx < this.queue.length; idx++) {
-              const item = this.queue[idx];
-              const isInd = this.isIndianLead(item);
-              if ((isInd && canSendIndia) || (!isInd && canSendForeign)) {
-                leadIndex = idx;
-                break;
+        if (leadIndex === -1) {
+          if (this.isAutonomous) {
+            const added = await this.replenishAutonomousQueue(this.batchSize);
+            if (added > 0) {
+              if (preferForeign) {
+                leadIndex = this.queue.findIndex(item => !this.isIndianLead(item));
+                if (leadIndex === -1 && canSendIndia) {
+                  leadIndex = this.queue.findIndex(item => this.isIndianLead(item));
+                }
+              } else {
+                leadIndex = this.queue.findIndex(item => this.isIndianLead(item));
+                if (leadIndex === -1 && canSendForeign) {
+                  leadIndex = this.queue.findIndex(item => !this.isIndianLead(item));
+                }
               }
             }
           }
+          if (leadIndex === -1) {
+            this.queue = this.queue.filter(item => this.isIndianLead(item) ? canSendIndia : canSendForeign);
+            this.addLiveLog('LIMIT', `🎯 Dual quotas reached or no matching leads available (🇮🇳 India: ${regCounts.india}/${this.dailyLimitIndia}, 🌍 Foreign: ${regCounts.foreign}/${this.dailyLimitForeign}).`, 'info');
+            break;
+          }
         }
-        if (leadIndex === -1) {
-          this.addLiveLog('LIMIT', `🎯 Dual quotas reached or no matching leads available (🇮🇳 India: ${regCounts.india}/${this.dailyLimitIndia}, 🌍 Foreign: ${regCounts.foreign}/${this.dailyLimitForeign}).`, 'info');
-          break;
-        }
-      }
 
       const r = this.queue.splice(leadIndex, 1)[0]; // Pull selected contact from queue
       const email = (r.email || '').toLowerCase().trim();
-      const displayName = r.name || 'Hiring Manager';
-      const displayCompany = r.company || 'your team';
+      const { displayCompany, displayName } = describeCampaignContact(r);
       const isInd = this.isIndianLead(r);
       const leadRegion = isInd ? 'india' : 'foreign';
       const sourceDoc = r.sourceDoc || (this.isAutonomous ? `Autonomous Engine (${isInd ? '🇮🇳 India' : '🌍 Foreign'})` : 'PDF 1: Initial HR Database');
 
       // 0. Zero-Overlap Cross-Account Deduplication Guard (No duplicate company outreach)
-      const { companies: contactedComps, domains: contactedDoms } = this.getContactedCompaniesAndDomains();
-      const compLower = (displayCompany || '').toLowerCase().trim();
       const domLower = (email.split('@')[1] || '').toLowerCase().trim();
-
-      const isCompDuplicate = compLower && compLower !== 'your team' && compLower !== 'your company' && contactedComps.has(compLower);
-      const isDomDuplicate = domLower && contactedDoms.has(domLower);
-
-      if (isCompDuplicate || isDomDuplicate) {
+      const apexLower = sanitizeApexDomain(domLower);
+      if (outreach.duplicate({ ...r, email, displayCompany }) || this.getSentEmailsSet().has(email)) {
         this.addLiveLog('DEDUP', `🏢 Zero-overlap skip: ${displayCompany} (${domLower}) was already contacted by an outreach account! Skipping duplicate company.`, 'warning');
+        this.logResult({ email, company: displayCompany, status: 'skipped_duplicate' });
         await new Promise(res => setTimeout(res, 50));
         continue;
       }
@@ -866,6 +1167,10 @@ class CampaignEngine {
           });
         } else {
           this.stats.skippedMx++;
+          if (domLower && this.deadDomains) {
+            this.deadDomains.add(domLower);
+            if (apexLower) this.deadDomains.add(apexLower);
+          }
           this.addLiveLog('SKIP', `❌ Pre-check rejected: ${email} (${valRes.reason}) - Bounce prevented`, 'warning');
           this.logResult({
             email,
@@ -881,30 +1186,28 @@ class CampaignEngine {
         continue;
       }
 
-      // 2. Select next active sender account that hasn't hit its 100/day quota today
-      let selectedAccount = null;
-      for (let attempt = 0; attempt < activeAccounts.length; attempt++) {
-        const candidate = activeAccounts[(this.currentAccountIndex + attempt) % activeAccounts.length];
-        const candidateSentToday = this.getTodaySentCount(candidate.user);
-        if (candidateSentToday < 100) {
-          selectedAccount = candidate;
-          this.currentAccountIndex = (this.currentAccountIndex + attempt + 1) % activeAccounts.length;
-          break;
-        }
-      }
-
-      if (!selectedAccount) {
+      const reservation = reserveSender(this.dryRun ? { dryRun: true, previousSender: this.dryRunSender } : {});
+      if (!reservation) {
+        this.queue.unshift(r);
         this.status = 'daily_limit_reached';
-        this.addLiveLog('LIMIT', `🛑 All active sender accounts have reached their individual 100/day limit (${sentToday}/${effectiveDailyLimit} sent today). Pausing until tomorrow.`, 'success');
+        this.waitingForSenders = true;
+        this.limitReason = activeAccounts.some(account => account.providerLimitedUntil) ? 'gmail_sender_limit' : 'app_sender_quota';
+        this.addLiveLog('LIMIT', this.limitReason === 'gmail_sender_limit'
+          ? 'No sender is currently available. Gmail has limited at least one account; the unsent contact is still queued.'
+          : 'No sender has remaining capacity today. The unsent contact is still queued.', 'warning');
         this.saveState();
         return;
       }
+      const selectedAccount = reservation.account;
+      if (this.dryRun) this.dryRunSender = selectedAccount.user;
 
       // 3. Dry-Run Check: Validate and log simulation without sending real emails
       if (this.dryRun) {
         this.stats.dryRunSent = (this.stats.dryRunSent || 0) + 1;
         sentInThisBatch++;
         this.sentInCurrentBatch = sentInThisBatch;
+        const dryClassification = classifyLead(r);
+        const dryRoleBadge = dryClassification.roleFocus === 'business_analyst' ? '📊 Business Analyst' : '🤖 Tech & AI';
         this.logResult({
           email: valRes.normalizedEmail || email,
           name: displayName,
@@ -913,10 +1216,14 @@ class CampaignEngine {
           senderAccount: selectedAccount.user,
           status: 'dry_run_sent',
           region: leadRegion,
+          roleFocus: dryClassification.roleFocus,
+          inferredIndustry: dryClassification.inferredIndustry,
+          compensationEstimate: dryClassification.compensationEstimate,
+          resumeAttached: dryClassification.resumeFilename,
           messageId: `DRY-RUN-${Date.now()}-${Math.random().toString(36).substr(2, 6)}`
         });
         const regBadge = leadRegion === 'india' ? '🇮🇳 India' : '🌍 Foreign';
-        this.addLiveLog('DRY-RUN', `🧪 [Dry-Run ${sentInThisBatch}/${this.batchSize} | ${regBadge} via ${selectedAccount.label}] Validated & Simulated: ${displayCompany} <${valRes.normalizedEmail || email}> (Zero emails sent)`, 'info');
+        this.addLiveLog('DRY-RUN', `🧪 [Dry-Run ${sentInThisBatch}/${this.batchSize} | ${regBadge} via ${selectedAccount.label}] ${displayCompany} (${dryClassification.inferredIndustry}) -> ${dryRoleBadge} | Est: ${dryClassification.compensationEstimate} | Resume: ${dryClassification.resumeFilename} (Zero emails sent)`, 'info');
         this.saveState();
         if (sentInThisBatch < this.batchSize && (this.queue.length > 0 || this.isAutonomous) && !this.isCancelled) {
           await new Promise(res => setTimeout(res, 500));
@@ -924,71 +1231,60 @@ class CampaignEngine {
         continue;
       }
 
-      let senderTransporter;
       try {
-        senderTransporter = createTransporter(selectedAccount);
-      } catch (e) {
-        senderTransporter = transporter;
-      }
-
-      // 4. Personalize subject and message
-      let personalizedSubject = this.activePayload.subject
-        .replace(/{{\s*name\s*}}/gi, displayName)
-        .replace(/{{\s*company\s*}}/gi, displayCompany)
-        .replace(/{{\s*title\s*}}/gi, r.title || 'Role');
-
-      let personalizedMessage = this.activePayload.message
-        .replace(/{{\s*name\s*}}/gi, displayName)
-        .replace(/{{\s*title\s*}}/gi, r.title || 'the open role');
-
-      const allKnownSenders = getSenderAccounts().map(a => a.user).filter(Boolean);
-      allKnownSenders.forEach(u => {
-        personalizedMessage = personalizedMessage.split(u).join(selectedAccount.user);
-      });
-      personalizedMessage = personalizedMessage
-        .replace(/{{\s*(sender_email|email|my_email)\s*}}/gi, selectedAccount.user)
-        .replace(
-          /(Ketan Tiwari\s*\n\s*)([a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,})/i,
-          `$1${selectedAccount.user}`
-        );
-
-      if (displayName && displayName !== 'Hiring Manager') {
-        personalizedMessage = personalizedMessage.replace(/^Dear\s+Hiring\s+Manager,/i, `Dear ${displayName},`);
-      }
-      if (displayCompany && displayCompany !== 'your team' && displayCompany !== 'your company') {
-        personalizedMessage = personalizedMessage.replace(/at\s+your\s+company/gi, `at ${displayCompany}`);
-        if (!personalizedSubject.includes(displayCompany) && !personalizedSubject.includes('{{')) {
-          personalizedSubject = `${personalizedSubject} - ${displayCompany}`;
+        // 4. Personalize subject, message & attach exact matching resume
+        // Pre-Dispatch Company Intelligence Profiling:
+        // - Business Analyst / BI / FinTech / Analytics -> Ketan_Resume_Business_Analyst.pdf (or 2027_BA_Intern for Mumbai MMR)
+        // - AI / SDE / Tech Engineering -> Ketan_Resume_2026_Tech.pdf (or 2027_Intern for Mumbai MMR)
+        const { leadClassification, personalizedSubject, personalizedMessage } =
+          prepareCampaignMessage(r, this.activePayload, this.isAutonomous, selectedAccount.user);
+        // In-memory pre-warmed resume buffer based on Company Intelligence & Role Profile:
+        // BA Non-Mumbai/Foreign -> Ketan_Resume_Business_Analyst.pdf
+        // BA Mumbai/Pune -> Ketan_Resume_2027_BA_Intern.pdf
+        // Tech Mumbai/Pune -> Ketan_Resume_2027_Intern.pdf
+        // Tech Non-Mumbai/Foreign -> Ketan_Resume_2026_Tech.pdf
+        let resumeBufferToSend = getCachedPdfBuffer(leadClassification.resumePath);
+        let resumeAttachmentName = leadClassification.resumeFilename;
+        if (!resumeBufferToSend && this.activePayload?.resume?.buffer) {
+          resumeBufferToSend = this.activePayload.resume.buffer;
+          resumeAttachmentName = this.activePayload.resume.filename || 'Ketan_Resume.pdf';
         }
-      }
 
-      // Always ensure fresh resume buffer directly from disk
-      const dynamicResumePath = getDefaultResumePath();
-      const resumeBufferToSend = (dynamicResumePath && fs.existsSync(dynamicResumePath))
-        ? fs.readFileSync(dynamicResumePath)
-        : (this.activePayload?.resume?.buffer || null);
+        // Live Profile Intel Log before dispatch
+        const roleIcon = leadClassification.roleFocus === 'business_analyst' ? '📊 Business Analyst' : '🤖 Tech & AI';
+        this.addLiveLog('PROFILER', `🏢 [Company Intel] ${displayCompany} (${leadClassification.inferredIndustry}) -> Focus: ${roleIcon} | Pay Benchmark: ${leadClassification.compensationEstimate} | Selected Resume: ${resumeAttachmentName}`, 'info');
 
-      const mailOptions = {
-        from: this.activePayload.senderName 
-          ? `"${this.activePayload.senderName}" <${selectedAccount.user}>`
-          : selectedAccount.user,
-        replyTo: selectedAccount.user,
-        to: email,
-        subject: personalizedSubject,
-        text: personalizedMessage,
-        html: personalizedMessage.replace(/\n/g, '<br/>'),
-        attachments: [
-          {
-            filename: this.activePayload.resume?.filename || 'Ketan_Resume.pdf',
-            content: resumeBufferToSend,
-            contentType: 'application/pdf'
-          }
-        ]
-      };
+        const mailOptions = {
+          from: (this.activePayload?.senderName) 
+            ? `"${this.activePayload.senderName}" <${selectedAccount.user}>`
+            : `"Ketan Tiwari" <${selectedAccount.user}>`,
+          replyTo: selectedAccount.user,
+          to: email,
+          subject: personalizedSubject,
+          text: personalizedMessage,
+          html: escapeHtml(personalizedMessage).replace(/\n/g, '<br/>'),
+          attachments: [
+            {
+              filename: resumeAttachmentName,
+              content: resumeBufferToSend,
+              contentType: 'application/pdf'
+            }
+          ]
+        };
 
-      // 5. Send email individually
-      try {
-        const info = await senderTransporter.sendMail(mailOptions);
+        // Send through the account whose quota was reserved.
+        const transporter = createTransporter(selectedAccount);
+        const waitMs = this.isAutonomous ? this.nextSendAt - Date.now() : 0;
+        if (waitMs > 0) await new Promise(resolve => setTimeout(resolve, waitMs));
+        if (this.isCancelled || this.status === 'paused') {
+          if (!this.isCancelled) this.queue.unshift(r);
+          return;
+        }
+        const info = await outreach.sendOnce({ ...r, email: valRes.normalizedEmail || email, displayCompany }, () => {
+          requireAvailableSender(selectedAccount);
+          if (this.isAutonomous) this.nextSendAt = Date.now() + 1000;
+          return transporter.sendMail(mailOptions);
+        });
         this.stats.sent++;
         sentInThisBatch++;
         this.sentInCurrentBatch = sentInThisBatch;
@@ -1000,6 +1296,10 @@ class CampaignEngine {
           senderAccount: selectedAccount.user,
           status: 'sent',
           region: leadRegion,
+          roleFocus: leadClassification.roleFocus,
+          inferredIndustry: leadClassification.inferredIndustry,
+          compensationEstimate: leadClassification.compensationEstimate,
+          resumeAttached: resumeAttachmentName,
           messageId: info.messageId
         });
         const liveCounts = this.getTodaySentCountsByRegion();
@@ -1009,14 +1309,24 @@ class CampaignEngine {
         this.addLiveLog('SENT', `🚀 [Sent ${sentInThisBatch}/${this.batchSize} | ${regBadge} (${curRegCount}/${curRegLimit}) | Total ${liveCounts.total}/${this.dailyLimit} via ${selectedAccount.label}] ${displayCompany} <${email}>`, 'success');
         this.saveState();
       } catch (err) {
+        if (['SENDER_REMOVED', 'GMAIL_SENDER_LIMITED'].includes(err.code)) {
+          this.queue.unshift(r);
+          this.addLiveLog('SENDER', 'Sender disconnected. Selecting another account.', 'info');
+          continue;
+        }
+        if (err.code === 'OUTREACH_DUPLICATE') {
+          this.addLiveLog('DEDUP', `Skipped ${displayCompany} because outreach was already sent or in progress.`, 'info');
+          this.logResult({ email, company: displayCompany, status: 'skipped_duplicate' });
+          continue;
+        }
         // Google SMTP Daily Sending Limit Circuit Breaker
-        if (err.message && (err.message.includes('550-5.4.5') || err.message.includes('Daily user sending limit exceeded') || err.message.includes('550 5.4.5'))) {
-          this.status = 'daily_limit_reached';
-          this.addLiveLog('LIMIT', `🛑 Gmail Daily SMTP Sending Limit Exceeded (550-5.4.5)! Google has capped sends for this rolling 24-hour window. Pausing engine to protect your account.`, 'danger');
+        if (isGmailDailyLimit(err)) {
+          markGmailLimited(selectedAccount.user);
+          this.addLiveLog('LIMIT', `Gmail reported its sending limit for ${selectedAccount.user}. This sender is held for 24 hours.`, 'warning');
           // Re-insert uncontacted lead back to the front of queue so it is not lost
           this.queue.unshift(r);
           this.saveState();
-          return; // Halt batch immediately!
+          continue;
         }
 
         const parseResult = suppressionService.parseSmtpError(err);
@@ -1060,21 +1370,47 @@ class CampaignEngine {
           });
           this.addLiveLog('FAIL', `❌ Failed sending to ${email}: ${err.message}`, 'danger');
         }
+      } finally {
+        reservation.release();
       }
 
-      // 4. Ultra-Safe human pacing delay (8s - 14s) to eliminate bot patterns
-      if (sentInThisBatch < this.batchSize && (this.queue.length > 0 || this.isAutonomous) && !this.isCancelled) {
-        const delay = getRandomDelay(8000, 14000);
-        await new Promise(res => setTimeout(res, delay));
+      if (this.status === 'paused') return;
+      if (!this.isAutonomous && this.queue.length && sentInThisBatch < this.batchSize && !this.isCancelled) {
+        await new Promise(resolve => setTimeout(resolve, 2000));
       }
     }
 
     // If no emails were sent and queue is completely empty:
     if (sentInThisBatch === 0 && this.queue.length === 0) {
-      if (this.isAutonomous) {
-        await this.replenishAutonomousQueue(this.batchSize);
-        if (this.queue.length > 0) {
-          return this.runNextBatch();
+      if (this.isAutonomous && !this.isCancelled) {
+        const regCountsEnd = this.getTodaySentCountsByRegion();
+        const quotaRemaining = regCountsEnd.india < this.dailyLimitIndia || regCountsEnd.foreign < this.dailyLimitForeign;
+        if (quotaRemaining) {
+          if (this.activeDiscoveryPromise && this.pauseDurationMs > 0) {
+            await this.activeDiscoveryPromise;
+          }
+          if (!this.activeDiscoveryPromise && this.pauseDurationMs > 0) {
+            await this.replenishAutonomousQueue(this.batchSize);
+          }
+          if (this.queue.length > 0) {
+            setImmediate(() => this.runNextBatch());
+            return;
+          }
+          if (this.pauseDurationMs === 0 && !this.activeDiscoveryPromise) {
+            const india = regCountsEnd.india < this.dailyLimitIndia;
+            const foreign = regCountsEnd.foreign < this.dailyLimitForeign;
+            this.startAiDiscovery({ countNeeded: this.batchSize, region: india && foreign ? 'all' : india ? 'india' : 'foreign' });
+          }
+          const retryMs = Math.max(60000, this.pauseDurationMs);
+          this.status = 'waiting_pause';
+          this.nextBatchRunTime = Date.now() + retryMs;
+          this.waitingForLeads = this.pauseDurationMs === 0;
+          this.addLiveLog('DISCOVER', this.waitingForLeads
+            ? 'Waiting for a verified lead. Sending resumes as soon as one is ready.'
+            : `Waiting ${Math.round(retryMs / 60000)} minutes for the next discovery pass.`, 'info');
+          this.saveState();
+          this.timerId = setTimeout(() => this.runNextBatch(), retryMs);
+          return;
         }
       }
       this.status = 'idle';
@@ -1086,50 +1422,60 @@ class CampaignEngine {
 
     // After batch completion:
     if (!this.isCancelled && (this.isAutonomous || this.queue.length > 0)) {
-      this.status = 'waiting_pause';
-      this.nextBatchRunTime = Date.now() + this.pauseDurationMs;
-      const pauseMinutes = Math.round(this.pauseDurationMs / 60000);
-      this.addLiveLog('BREAK', `☕ Batch ${this.currentBatchNumber} complete (${sentInThisBatch} sent). Taking a ${pauseMinutes}-minute cooldown break... Next batch starts automatically at ${new Date(this.nextBatchRunTime).toLocaleTimeString()}`, 'cooldown');
-      this.saveState();
+      if (this.pauseDurationMs && this.pauseDurationMs > 0) {
+        this.status = 'waiting_pause';
+        this.nextBatchRunTime = Date.now() + this.pauseDurationMs;
+        const pauseMinutes = Math.round(this.pauseDurationMs / 60000);
+        this.addLiveLog('BREAK', `☕ Batch ${this.currentBatchNumber} complete (${sentInThisBatch} sent). Taking a ${pauseMinutes}-minute cooldown break... Next batch starts automatically at ${new Date(this.nextBatchRunTime).toLocaleTimeString()}`, 'cooldown');
+        this.saveState();
 
-      // Autonomous discovery running in background during cooldown break
-      if (this.isAutonomous) {
-        this.runCooldownDiscovery();
-      }
+        if (this.isAutonomous) {
+          this.runCooldownDiscovery();
+        }
 
-      // 🧹 AUTONOMOUS MULTI-INBOX PURGE: Automatically clean all sender inboxes during the 15m break (Zero permission needed)
-      try {
-        const activeAccCount = getSenderAccounts().filter(a => a.active).length;
-        this.addLiveLog('PURGE', `🧹 [AUTONOMOUS INBOX CLEANER] Automatically scanning & cleaning delivery failures across all ${activeAccCount} sender inboxes during break...`, 'info');
-        bouncePurgeService.autoPurgeAllAccounts({
-          onLog: (msg) => this.addLiveLog('PURGE', msg, 'info'),
-          purgeSent: true
-        }).then(cleanRes => {
-          if (cleanRes && cleanRes.totalPurged > 0) {
-            this.addLiveLog('PURGE', `✅ Auto-clean complete: Purged ${cleanRes.totalInboxPurged || 0} inbox bounces and ${cleanRes.totalSentPurged || 0} sent emails across inboxes to Trash! Zero trace in Gmail.`, 'success');
-          } else {
-            this.addLiveLog('PURGE', `✅ Inboxes & Sent folders verified clean: Zero dead delivery failures detected.`, 'info');
-          }
-        }).catch(e => {
-          console.warn('Auto-purge warning:', e.message);
+        try {
+          bouncePurgeService.autoPurgeAllAccounts({ purgeSent: true }).catch(e => console.warn('Auto-purge warning:', e.message));
+        } catch (e) {}
+
+        this.timerId = setTimeout(() => {
+          this.runNextBatch();
+        }, this.pauseDurationMs);
+      } else {
+        // ⚡ ZERO-BREAK CONTINUOUS MODE: Seamless continuous dispatch without any pause
+        this.status = 'running_batch';
+        this.currentBatchNumber++;
+        this.sentInCurrentBatch = 0;
+        this.nextBatchRunTime = null;
+        this.addLiveLog('CONTINUOUS', `⚡ [ZERO-BREAK DISPATCH] Batch ${this.currentBatchNumber - 1} complete (${sentInThisBatch} sent). Seamlessly continuing to Batch ${this.currentBatchNumber} without pause...`, 'success');
+        this.saveState();
+
+        try {
+          bouncePurgeService.autoPurgeAllAccounts({ purgeSent: true }).catch(e => console.warn('Auto-purge warning:', e.message));
+        } catch (e) {}
+
+        setImmediate(() => {
+          this.runNextBatch();
         });
-      } catch (e) {
-        console.warn('Auto-purge trigger warning:', e.message);
+        return;
       }
-
-      this.timerId = setTimeout(() => {
-        this.runNextBatch();
-      }, this.pauseDurationMs);
     } else {
       this.status = 'completed';
       this.nextBatchRunTime = null;
       this.addLiveLog('FINISH', 'Campaign run finished.', 'info');
       this.saveState();
     }
+  } catch (error) {
+    this.status = 'paused';
+    this.addLiveLog('ERROR', error.message, 'danger');
+    this.saveState();
+  } finally {
+    this.isExecutingBatch = false;
   }
+}
 
   // Pause
   pause() {
+    this.waitingForSenders = false;
     if (this.status === 'waiting_pause') {
       if (this.timerId) clearTimeout(this.timerId);
       this.status = 'paused';
@@ -1148,10 +1494,14 @@ class CampaignEngine {
 
   // Resume
   resume(sendImmediately = false) {
-    if (this.status !== 'paused' && this.status !== 'waiting_pause' && this.status !== 'idle') {
+    if (this.status !== 'paused' && this.status !== 'waiting_pause' && this.status !== 'idle' && this.status !== 'daily_limit_reached') {
       throw new Error(`Campaign cannot be resumed in current state: ${this.status}`);
     }
     if (this.timerId) clearTimeout(this.timerId);
+
+    if (this.status === 'daily_limit_reached') {
+      this.status = 'idle';
+    }
 
     if (sendImmediately || this.status === 'paused' || this.status === 'idle') {
       this.addLiveLog('RESUME', `Resuming outreach immediately at Batch ${this.currentBatchNumber + 1}...`, 'info');
@@ -1191,6 +1541,7 @@ class CampaignEngine {
 
   // Stop
   stop() {
+    this.waitingForSenders = false;
     this.isCancelled = true;
     if (this.timerId) clearTimeout(this.timerId);
     this.status = 'stopped';
@@ -1200,30 +1551,64 @@ class CampaignEngine {
     this.saveState();
   }
 
-  saveState() {
+  saveState(immediate = false) {
+    if (immediate) {
+      if (this._saveTimer) {
+        clearTimeout(this._saveTimer);
+        this._saveTimer = null;
+      }
+      this._writeStateSync();
+      return;
+    }
+
+    if (this._saveTimer) return;
+    this._saveTimer = setTimeout(() => {
+      this._saveTimer = null;
+      this._writeStateAsync();
+    }, 800);
+  }
+
+  _writeStateAsync() {
     try {
-      const stateData = {
-        status: this.status,
-        isAutonomous: this.isAutonomous,
-        targetLocation: this.targetLocation,
-        batchSize: this.batchSize,
-        pauseDurationMs: this.pauseDurationMs,
-        dailyLimitIndia: this.dailyLimitIndia || 250,
-        dailyLimitForeign: this.dailyLimitForeign || 150,
-        dailyLimit: this.dailyLimit,
-        currentBatchNumber: this.currentBatchNumber,
-        sentInCurrentBatch: this.sentInCurrentBatch,
-        totalBatches: this.totalBatches,
-        nextBatchRunTime: this.nextBatchRunTime,
-        stats: this.stats,
-        senderName: this.activePayload ? this.activePayload.senderName : '',
-        subject: this.activePayload ? this.activePayload.subject : '',
-        message: this.activePayload ? this.activePayload.message : ''
-      };
+      const stateData = this._buildStateData();
+      fs.writeFile(CAMPAIGN_STATE_FILE, JSON.stringify(stateData, null, 2), 'utf8', (err) => {
+        if (err) console.warn('[STATE] Async save error:', err.message);
+      });
+    } catch (e) {
+      console.warn('[STATE] State build error:', e.message);
+    }
+  }
+
+  _writeStateSync() {
+    try {
+      const stateData = this._buildStateData();
       fs.writeFileSync(CAMPAIGN_STATE_FILE, JSON.stringify(stateData, null, 2), 'utf8');
     } catch (e) {
-      console.error('Failed to save campaign_state.json:', e);
+      console.error('[STATE] Sync save error:', e.message);
     }
+  }
+
+  _buildStateData() {
+    return {
+      status: this.status,
+      isAutonomous: this.isAutonomous,
+      dryRun: this.dryRun,
+      targetLocation: this.targetLocation,
+      batchSize: this.batchSize,
+      pauseDurationMs: this.pauseDurationMs,
+      dailyLimitIndia: this.dailyLimitIndia,
+      dailyLimitForeign: this.dailyLimitForeign,
+      dailyLimit: this.dailyLimit,
+      limitReason: this.limitReason,
+      currentBatchNumber: this.currentBatchNumber,
+      sentInCurrentBatch: this.sentInCurrentBatch,
+      totalBatches: this.totalBatches,
+      nextBatchRunTime: this.nextBatchRunTime,
+      stats: this.stats,
+      senderName: this.activePayload ? this.activePayload.senderName : '',
+      subject: this.activePayload ? this.activePayload.subject : '',
+      message: this.activePayload ? this.activePayload.message : ''
+    };
   }
 
   loadState() {
@@ -1237,17 +1622,18 @@ class CampaignEngine {
             this.activePayload = {
               resume: { filename: 'Ketan_Resume.pdf', buffer: fs.readFileSync(defaultResume) },
               senderName: saved.senderName || 'Ketan Tiwari',
-              subject: saved.subject || 'Application: Software Engineering & AI Intern - Ketan Tiwari - {{company}}',
-              message: saved.message || ''
+              subject: saved.isAutonomous ? '' : (saved.subject || ''),
+              message: saved.isAutonomous ? '' : (saved.message || '')
             };
             this.isAutonomous = saved.isAutonomous !== undefined ? saved.isAutonomous : true;
+            this.dryRun = Boolean(saved.dryRun);
+            this.limitReason = saved.limitReason || null;
             this.targetLocation = saved.targetLocation || 'all';
             this.batchSize = saved.batchSize || 60;
-            this.pauseDurationMs = saved.pauseDurationMs || 6 * 60 * 1000;
-            const activeAccs = getSenderAccounts().filter(a => a.active);
-            this.dailyLimit = Math.max((activeAccs.length || 1) * 100, saved.dailyLimit || 400);
-            this.dailyLimitIndia = saved.dailyLimitIndia || 250;
-            this.dailyLimitForeign = saved.dailyLimitForeign || 150;
+            this.pauseDurationMs = (saved.pauseDurationMs !== undefined) ? saved.pauseDurationMs : 0;
+
+
+
             this.currentBatchNumber = saved.currentBatchNumber || 0;
             this.stats = saved.stats || this.stats;
             this.sentInCurrentBatch = saved.sentInCurrentBatch || 0;
@@ -1261,7 +1647,15 @@ class CampaignEngine {
             const alreadySent = this.getSentEmailsSet();
             const { companies: contactedComps, domains: contactedDoms } = this.getContactedCompaniesAndDomains();
             if (this.isAutonomous) {
-              const freshInd = getFreshCandidates(this.targetLocation, alreadySent, contactedComps, contactedDoms);
+              const poolPath = path.join(DATA_DIR, 'fresh_indian_verified_pool.json');
+              let freshPool = [];
+              if (fs.existsSync(poolPath)) {
+                try {
+                  const rawPool = JSON.parse(fs.readFileSync(poolPath, 'utf8') || '[]');
+                  freshPool = rawPool.filter(p => !alreadySent.has((p.email || '').toLowerCase().trim()) && !contactedDoms.has((p.domain || '').toLowerCase().trim()));
+                } catch (e) {}
+              }
+              const freshInd = [...freshPool, ...getFreshCandidates(this.targetLocation, alreadySent, contactedComps, contactedDoms)];
               const freshFrg = getFreshForeignCandidates(alreadySent, 60, contactedComps, contactedDoms);
               const queueMerged = [];
               let idxI = 0, idxF = 0;
@@ -1277,6 +1671,12 @@ class CampaignEngine {
               this.totalBatches = this.currentBatchNumber + Math.ceil(this.queue.length / this.batchSize);
             }
 
+            if (manualStartup) {
+              this.status = 'paused';
+              this.nextBatchRunTime = null;
+              this.addLiveLog('PAUSE', 'Loaded the saved campaign. Select Resume when you want to send.', 'warning');
+              return;
+            }
             const remainingMs = (saved.nextBatchRunTime || 0) - Date.now();
             if (saved.status === 'waiting_pause') {
               if (remainingMs > 1000) {
@@ -1302,7 +1702,7 @@ class CampaignEngine {
               this.timerId = setTimeout(() => this.runNextBatch(), 2000);
             } else if (saved.status === 'daily_limit_reached') {
               const sentToday = this.getTodaySentCount();
-              const limit = saved.dailyLimit || 400;
+              const limit = this.dailyLimit;
               if (sentToday < limit) {
                 this.currentBatchNumber = 0;
                 this.sentInCurrentBatch = 0;
@@ -1312,7 +1712,8 @@ class CampaignEngine {
                 this.timerId = setTimeout(() => this.runNextBatch(), 2000);
               } else {
                 this.status = 'daily_limit_reached';
-                this.addLiveLog('PAUSE', `Daily safe quota reached (${sentToday}/${limit}). Standing by for tomorrow.`, 'warning');
+                this.waitingForSenders = true;
+                this.addLiveLog('PAUSE', `Daily safe quota reached (${sentToday}/${limit}). Standing by for tomorrow or new sender.`, 'warning');
               }
             }
           }
@@ -1330,26 +1731,24 @@ class CampaignEngine {
       secondsUntilNext = Math.max(0, Math.round((this.nextBatchRunTime - Date.now()) / 1000));
     }
 
-    let lifetimeSent = 0;
-    let lifetimeFiltered = 0;
-    try {
-      if (fs.existsSync(SENT_LOG_FILE)) {
-        const history = JSON.parse(fs.readFileSync(SENT_LOG_FILE, 'utf8') || '[]');
-        lifetimeSent = history.filter(h => h.status === 'sent').length;
-        lifetimeFiltered = history.filter(h => h.status === 'skipped_invalid_domain').length;
-      }
-    } catch (e) {}
+    const { lifetimeSent, lifetimeFiltered } = sentLogManager.getLifetimeStats();
+    const { bouncedAttempts } = sentLogManager.getDeliverySnapshot();
 
     const regionCounts = this.getTodaySentCountsByRegion();
+    const senders = senderSummaries();
+    const limits = campaignLimits(senders);
 
     return {
       status: this.status,
+      limitReason: this.limitReason,
       isAutonomous: this.isAutonomous,
       targetLocation: this.targetLocation,
       currentBatch: this.currentBatchNumber,
       totalBatches: this.totalBatches,
       batchSize: this.batchSize,
       pauseMinutes: Math.round(this.pauseDurationMs / 60000),
+      waitingForLeads: this.status === 'waiting_pause' && this.waitingForLeads,
+      sendIntervalMs: this.isAutonomous ? 1000 : 2000,
       sentInCurrentBatch: this.sentInCurrentBatch,
       remainingInQueue: this.queue.length,
       nextBatchRunTime: this.nextBatchRunTime,
@@ -1357,22 +1756,19 @@ class CampaignEngine {
       sentToday: this.getTodaySentCount(),
       sentTodayIndia: regionCounts.india,
       sentTodayForeign: regionCounts.foreign,
-      dailyLimitIndia: this.dailyLimitIndia || 250,
-      dailyLimitForeign: this.dailyLimitForeign || 150,
+      dailyLimitIndia: limits.india,
+      dailyLimitForeign: limits.foreign,
       sent24h: this.get24hSentCount(),
-      dailyLimit: Math.max(this.dailyLimit || 400, (getSenderAccounts().filter(a => a.active).length || 1) * 100),
-      activeAccounts: getSenderAccounts().filter(a => a.active).map(a => ({
-        user: a.user,
-        label: a.label,
-        sentToday: this.getTodaySentCount(a.user),
-        limit: 100,
-        status: this.getTodaySentCount(a.user) >= 100 ? 'capped' : 'active'
-      })),
+      dailyLimit: limits.total,
+      senderAccounts: senders,
+      activeAccounts: senders.filter(account => account.active),
       lifetimeSent,
       lifetimeFiltered,
+      bouncedAttempts,
       stats: this.stats,
       liveLogs: this.liveLogs.slice(-60),
-      recentLogs: this.recentLogs.slice(0, 30)
+      deliveryRevision: sentLogManager.deliveryRevision,
+      recentLogs: this.recentLogs.slice(0, 30).map(entry => sentLogManager.getDeliveryResult(entry))
     };
   }
 
@@ -1398,12 +1794,152 @@ class CampaignEngine {
     };
     this.saveState();
   }
+
+  // Automatically wake up and dispatch whenever new sender capacity or a new calendar day becomes available
+  autoWakeOnNewCapacity(reason = 'New sender capacity available') {
+    const activeSenders = getSenderAccounts().filter(a => a.active);
+    if (!activeSenders.length) return false;
+
+    const sentToday = this.getTodaySentCount();
+    const limit = this.dailyLimit;
+    if (sentToday >= limit) return false;
+    const regionCounts = this.getTodaySentCountsByRegion();
+    if (regionCounts.india >= this.dailyLimitIndia && regionCounts.foreign >= this.dailyLimitForeign) return false;
+    if (!activeSenders.some(account => !(account.providerLimitedUntil > Date.now()) &&
+        this.getTodaySentCount(account.user) < account.limit)) return false;
+    if (this.get24hSentCount() >= Math.max(600, activeSenders.length * 250)) return false;
+
+    const canWakeStatus =
+      this.status === 'daily_limit_reached' ||
+      this.status === 'idle' ||
+      (this.status === 'paused' && this.waitingForSenders);
+
+    if (!canWakeStatus || this.isExecutingBatch) return false;
+
+    if (!this.activePayload || !this.activePayload.resume || !this.activePayload.resume.buffer) {
+      const defaultResume = getDefaultResumePath();
+      if (!defaultResume || !fs.existsSync(defaultResume)) return false;
+      this.activePayload = {
+        resume: { filename: 'Ketan_Tiwari_Resume.pdf', buffer: fs.readFileSync(defaultResume) },
+        senderName: 'Ketan Tiwari',
+        subject: '',
+        message: ''
+      };
+    }
+
+    if (sentToday === 0) {
+      this.currentBatchNumber = 0;
+      this.sentInCurrentBatch = 0;
+    }
+
+    this.waitingForSenders = false;
+    this.isCancelled = false;
+    this.addLiveLog('AUTO-WAKE', `⚡ ${reason} (${sentToday}/${limit} sent today). Resuming autonomous outreach automatically!`, 'success');
+
+    if (this.status === 'idle' && !this.isAutonomous) {
+      this.startAutonomous(this.activePayload, {
+        batchSize: this.batchSize || 60,
+        pauseMinutes: Math.round((this.pauseDurationMs || 0) / 60000),
+        location: this.targetLocation || 'all'
+      }).catch(err => this.addLiveLog('ERROR', `Auto-wake start error: ${err.message}`, 'danger'));
+    } else {
+      this.isAutonomous = true;
+      this.resume(true);
+    }
+    return true;
+  }
 }
 
 const campaignEngine = new CampaignEngine();
 campaignEngine.loadState();
 
+// Watch every 60s for midnight date rollover so daily_limit_reached auto-starts at 12:00 AM without restart
+setInterval(() => {
+  if (campaignEngine.status === 'daily_limit_reached') {
+    campaignEngine.autoWakeOnNewCapacity('New day quota reset detected');
+  }
+}, 60000);
+
 // ---------------- API ROUTES ----------------
+
+function senderSummaries() {
+  return getSenderAccounts().map(({ id, user, label, active, limit, source, providerLimitedUntil }) => {
+    const sentToday = sentLogManager.getTodaySentCount(user);
+    return { id, user, label, active, limit, source, sentToday, providerLimitedUntil,
+      status: !active ? 'inactive' : providerLimitedUntil ? 'gmail-limited' : sentToday >= limit ? 'capped' : 'active' };
+  });
+}
+
+function senderOverview() {
+  const accounts = senderSummaries();
+  return { accounts, capacity: campaignLimits(accounts).total, defaultLimit: NEW_DAILY_LIMIT, maxLimit: MAX_DAILY_LIMIT };
+}
+
+app.get('/api/senders', (req, res) => {
+  res.set('Cache-Control', 'no-store').json(senderOverview());
+});
+
+app.post('/api/senders', async (req, res) => {
+  const user = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
+  const pass = typeof req.body?.appPassword === 'string' ? req.body.appPassword.replace(/\s/g, '') : '';
+  const limit = validateSenderLimit(req.body?.dailyLimit ?? NEW_DAILY_LIMIT, null);
+  if (!validateSyntax(user).valid || !/^[a-z0-9]{16}$/i.test(pass) || !limit) {
+    return res.status(400).json({ error: `Enter a valid email, a 16-character Google app password, and a daily limit of 1–${MAX_DAILY_LIMIT}.` });
+  }
+  if (getSenderAccounts().some(account => account.user === user)) {
+    return res.status(409).json({ error: 'This email is already configured as a sender.' });
+  }
+
+  const verifier = nodemailer.createTransport({
+    service: 'gmail', auth: { user, pass }, connectionTimeout: 10000, greetingTimeout: 10000, socketTimeout: 15000
+  });
+  try {
+    await verifier.verify();
+  } catch (error) {
+    const rejected = error.code === 'EAUTH' || error.responseCode === 535 || error.responseCode === 534;
+    return res.status(rejected ? 422 : 502).json({
+      error: rejected ? 'Gmail rejected the email or app password. Check both and try again.'
+        : 'Could not verify the Gmail connection. Try again shortly.'
+    });
+  } finally {
+    verifier.close();
+  }
+
+  try {
+    if (!addAccount({ user, pass, limit })) return res.status(409).json({ error: 'This email is already configured as a sender.' });
+    setImmediate(() => {
+      campaignEngine.autoWakeOnNewCapacity(`New sender ${user} connected (+${limit}/day capacity)`);
+    });
+    return res.status(201).json(senderOverview());
+  } catch (error) {
+    console.error('[SENDER ACCOUNTS] Could not save account:', error.code || error.name);
+    return res.status(500).json({ error: 'Could not save the sender credentials on this computer.' });
+  }
+});
+
+app.patch('/api/senders/:id', (req, res) => {
+  const limit = validateSenderLimit(req.body?.dailyLimit, null);
+  if (!limit) return res.status(400).json({ error: `Enter a daily limit of 1–${MAX_DAILY_LIMIT}.` });
+  if (!updateLimit(req.params.id, limit)) return res.status(404).json({ error: 'Sender account not found.' });
+  setImmediate(() => {
+    campaignEngine.autoWakeOnNewCapacity(`Sender limit updated to ${limit}/day`);
+  });
+  return res.json(senderOverview());
+});
+
+app.delete('/api/senders/:id', (req, res) => {
+  try {
+    const removed = removeAccount(req.params.id);
+    if (!removed) return res.status(404).json({ error: 'Sender account not found.' });
+    const transporter = transporterPool.get(removed.id);
+    transporterPool.delete(removed.id);
+    if (transporter) transporter.close();
+    return res.json(senderOverview());
+  } catch (error) {
+    console.error('[SENDER ACCOUNTS] Could not remove account:', error.code || error.name);
+    return res.status(500).json({ error: 'Could not remove the sender credentials. Try again.' });
+  }
+});
 
 // Health check
 app.get('/api/health', (req, res) => {
@@ -1524,80 +2060,29 @@ app.post('/api/contacts', (req, res) => {
 
 // Sent history log
 app.get('/api/history', (req, res) => {
-  try {
-    const history = JSON.parse(fs.readFileSync(SENT_LOG_FILE, 'utf8') || '[]');
-    res.json({ total: history.length, history });
-  } catch (err) {
-    res.status(500).json({ error: 'Failed to read sent history: ' + err.message });
-  }
+  const history = sentLogManager.getDeliveryHistory();
+  res.json({ total: history.length, history });
 });
 
-// Clean bounced emails (from pasted Gmail failure text or email list)
+// Register addresses explicitly reported as bounced by the user.
 app.post('/api/clean-bounces', (req, res) => {
+  const rawText = req.body.text || req.body.bouncedEmails || '';
+  const matches = typeof rawText === 'string'
+    ? rawText.match(/[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/g) || []
+    : [];
+  const ownAddresses = new Set(getSenderAccounts().map(account => account.user.toLowerCase()));
+  const cleanList = [...new Set(matches.map(email => email.toLowerCase()))]
+    .filter(email => !ownAddresses.has(email) && !/^(?:mailer-daemon|postmaster)@/i.test(email));
+  if (cleanList.length === 0) {
+    return res.status(400).json({ error: 'No recipient email addresses found in the provided text.' });
+  }
   try {
-    const rawText = req.body.text || req.body.bouncedEmails || '';
-    const inlineEmailRegex = /([a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,})/gi;
-    const matches = rawText.match(inlineEmailRegex) || [];
-    
-    // Ignore sender's own email and Google system addresses
-    const cleanList = Array.from(new Set(matches.map(e => e.toLowerCase().trim())))
-      .filter(e => e !== (process.env.GMAIL_USER || '').toLowerCase().trim() && !e.includes('googlemail.com') && !e.includes('gmail.com'));
-
-    if (cleanList.length === 0) {
-      return res.status(400).json({ error: 'No recipient email addresses found in the provided text.' });
-    }
-
-    let history = [];
-    if (fs.existsSync(SENT_LOG_FILE)) {
-      history = JSON.parse(fs.readFileSync(SENT_LOG_FILE, 'utf8') || '[]');
-    }
-
-    let cleanedCount = 0;
-    cleanList.forEach(bouncedEmail => {
-      suppressionService.addSuppressed(bouncedEmail, {
-        reason: 'Bounced: Address not found / Deactivated (550 5.1.1)',
-        bounceType: 'hard',
-        source: 'clean_bounces_api'
-      });
-
-      const idx = history.findIndex(h => (h.email || '').toLowerCase().trim() === bouncedEmail);
-      if (idx >= 0) {
-        history[idx].status = 'skipped_invalid_domain';
-        history[idx].error = 'Bounced: Address not found / Deactivated (550 5.1.1)';
-        history[idx].bouncedAt = new Date().toISOString();
-        cleanedCount++;
-      } else {
-        history.push({
-          email: bouncedEmail,
-          status: 'skipped_invalid_domain',
-          error: 'Bounced: Address not found / Deactivated (550 5.1.1)',
-          timestamp: new Date().toISOString()
-        });
-        cleanedCount++;
-      }
-    });
-
-    fs.writeFileSync(SENT_LOG_FILE, JSON.stringify(history, null, 2), 'utf8');
-
-    // Update campaign_state stats
-    if (fs.existsSync(CAMPAIGN_STATE_FILE)) {
-      try {
-        const state = JSON.parse(fs.readFileSync(CAMPAIGN_STATE_FILE, 'utf8') || '{}');
-        if (state.stats) {
-          state.stats.sent = history.filter(h => h.status === 'sent').length;
-          state.stats.skippedMx = history.filter(h => h.status === 'skipped_invalid_domain').length;
-          fs.writeFileSync(CAMPAIGN_STATE_FILE, JSON.stringify(state, null, 2), 'utf8');
-        }
-      } catch (e) {}
-    }
-
-    res.json({
-      success: true,
-      message: `Cleaned ${cleanedCount} bounced email(s) from database!`,
-      cleanedEmails: cleanList
-    });
+    const cleanedCount = recordDeliveryFailures(cleanList.map(email => ({
+      email, reason: 'Address reported as bounced', recipientInvalid: true
+    })), 'clean_bounces_api');
+    res.json({ success: true, message: `Updated ${cleanedCount} bounced recipient(s).`, cleanedEmails: cleanList });
   } catch (err) {
-    res.status(500).json({ error: 'Failed to clean bounces: ' + err.message });
+    res.status(500).json({ error: err.message });
   }
 });
 
@@ -1638,7 +2123,7 @@ app.get('/api/validation/stats', (req, res) => {
 // Get all suppressed email addresses
 app.get('/api/suppression-list', (req, res) => {
   try {
-    const list = suppressionService.getAllSuppressed();
+    const list = suppressionService.getSuppressedList();
     res.json({
       success: true,
       count: list.length,
@@ -1704,185 +2189,14 @@ app.get('/api/validation/audit-logs', (req, res) => {
 });
 
 // Automatic IMAP Scanner to detect and clean all bounces from Gmail Inbox directly
-function autoCleanGmailBounces() {
-  return new Promise((resolve) => {
-    let isDone = false;
-    function safeFinish(result = { totalFound: 0, updatedCount: 0, bouncedEmails: [] }) {
-      if (isDone) return;
-      isDone = true;
-      resolve(result);
-    }
-
-    // 5-second hard timeout
-    const hardTimer = setTimeout(() => {
-      safeFinish();
-    }, 5000);
-
-    const user = process.env.GMAIL_USER;
-    const pass = (process.env.GMAIL_APP_PASSWORD || '').replace(/\s+/g, '');
-    if (!user || !pass) {
-      clearTimeout(hardTimer);
-      return safeFinish();
-    }
-
-    let socket;
-    try {
-      socket = tls.connect(993, 'imap.gmail.com', { rejectUnauthorized: false });
-      socket.setEncoding('utf8');
-      socket.setTimeout(4000);
-    } catch (e) {
-      clearTimeout(hardTimer);
-      return safeFinish();
-    }
-
-    let buffer = '';
-    const detectedBounces = new Set();
-    let messageIds = [];
-    let currentIdx = 0;
-    let step = 'WAIT_GREETING';
-
-    function finishClean() {
-      clearTimeout(hardTimer);
-      try { socket.write('X LOGOUT\r\n'); } catch (e) {}
-      try { socket.destroy(); } catch (e) {}
-
-      // Update sent_log.json with all detected bounces
-      const bounceList = Array.from(detectedBounces);
-      let history = [];
-      try {
-        if (fs.existsSync(SENT_LOG_FILE)) {
-          history = JSON.parse(fs.readFileSync(SENT_LOG_FILE, 'utf8') || '[]');
-        }
-      } catch (e) {}
-
-      let updatedCount = 0;
-      bounceList.forEach(bEmail => {
-        const clean = bEmail.toLowerCase().trim();
-        suppressionService.addSuppressed(clean, {
-          reason: 'Bounced: Address not found / Deactivated (550 5.1.1) [Auto-synced from Gmail]',
-          bounceType: 'hard',
-          source: 'auto_clean_gmail'
-        });
-
-        const idx = history.findIndex(h => (h.email || '').toLowerCase().trim() === clean);
-        if (idx >= 0) {
-          history[idx].status = 'skipped_invalid_domain';
-          history[idx].error = 'Bounced: Address not found / Deactivated (550 5.1.1) [Auto-synced from Gmail]';
-          history[idx].bouncedAt = new Date().toISOString();
-          updatedCount++;
-        } else {
-          history.push({
-            email: clean,
-            status: 'skipped_invalid_domain',
-            error: 'Bounced: Address not found / Deactivated (550 5.1.1) [Auto-synced from Gmail]',
-            timestamp: new Date().toISOString()
-          });
-          updatedCount++;
-        }
-      });
-
-      try {
-        fs.writeFileSync(SENT_LOG_FILE, JSON.stringify(history, null, 2), 'utf8');
-        if (fs.existsSync(CAMPAIGN_STATE_FILE)) {
-          const state = JSON.parse(fs.readFileSync(CAMPAIGN_STATE_FILE, 'utf8') || '{}');
-          if (state.stats) {
-            state.stats.sent = history.filter(h => h.status === 'sent').length;
-            state.stats.skippedMx = history.filter(h => h.status === 'skipped_invalid_domain').length;
-            fs.writeFileSync(CAMPAIGN_STATE_FILE, JSON.stringify(state, null, 2), 'utf8');
-          }
-        }
-      } catch (e) {}
-
-      safeFinish({
-        totalFound: bounceList.length,
-        updatedCount: updatedCount,
-        bouncedEmails: bounceList
-      });
-    }
-
-    socket.on('data', (chunk) => {
-      buffer += chunk;
-
-      if (step === 'WAIT_GREETING' && buffer.includes('* OK')) {
-        buffer = '';
-        step = 'LOGGING_IN';
-        socket.write(`A1 LOGIN "${user}" "${pass}"\r\n`);
-      } else if (step === 'LOGGING_IN' && buffer.includes('A1 ')) {
-        if (!buffer.includes('A1 OK')) {
-          return finishClean();
-        }
-        buffer = '';
-        step = 'SELECTING';
-        socket.write('A2 SELECT INBOX\r\n');
-      } else if (step === 'SELECTING' && buffer.includes('A2 ')) {
-        if (!buffer.includes('A2 OK')) {
-          return finishClean();
-        }
-        buffer = '';
-        step = 'SEARCHING';
-        socket.write('A3 SEARCH FROM "mailer-daemon@googlemail.com"\r\n');
-      } else if (step === 'SEARCHING' && buffer.includes('A3 ')) {
-        const match = buffer.match(/\* SEARCH ([\d\s]+)/);
-        buffer = '';
-        if (match && match[1].trim()) {
-          messageIds = match[1].trim().split(/\s+/).map(Number).filter(Boolean);
-          if (messageIds.length > 50) messageIds = messageIds.slice(-50);
-          if (messageIds.length > 0) {
-            step = 'FETCHING';
-            currentIdx = 0;
-            socket.write(`F${currentIdx} FETCH ${messageIds[currentIdx]} BODY[TEXT]\r\n`);
-          } else {
-            finishClean();
-          }
-        } else {
-          finishClean();
-        }
-      } else if (step === 'FETCHING') {
-        const tag = `F${currentIdx} `;
-        if (buffer.includes(tag)) {
-          const p1 = /wasn['’]t delivered to\s+([a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,})/i;
-          const p2 = /Final-Recipient:\s*rfc822;\s*([a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,})/i;
-          const m1 = buffer.match(p1);
-          const m2 = buffer.match(p2);
-          if (m1) detectedBounces.add(m1[1].toLowerCase().trim());
-          if (m2) detectedBounces.add(m2[1].toLowerCase().trim());
-
-          if (!m1 && !m2) {
-            const allEmails = buffer.match(/([a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,})/gi) || [];
-            allEmails.forEach(e => {
-              const c = e.toLowerCase().trim();
-              if (c !== user.toLowerCase() && !c.includes('googlemail.com') && !c.includes('google.com') && !c.includes('gmail.com')) {
-                detectedBounces.add(c);
-              }
-            });
-          }
-
-          buffer = '';
-          currentIdx++;
-          if (currentIdx < messageIds.length) {
-            socket.write(`F${currentIdx} FETCH ${messageIds[currentIdx]} BODY[TEXT]\r\n`);
-          } else {
-            finishClean();
-          }
-        }
-      }
-    });
-
-    socket.on('error', () => finishClean());
-    socket.on('timeout', () => finishClean());
-    socket.on('end', () => finishClean());
-    socket.on('close', () => finishClean());
-  });
-}
-
-// 1-Click Auto-Scan Endpoint
 app.post('/api/auto-sync-gmail-bounces', async (req, res) => {
   try {
-    const result = await autoCleanGmailBounces();
+    const data = await syncInboxResponses({ maxMessages: 150 });
+    const updatedCount = data.deliveryUpdates || 0;
     res.json({
       success: true,
-      message: `Cleaned ${result.updatedCount} bounced email(s) directly from your Gmail Inbox!`,
-      result
+      message: `Updated ${updatedCount} delivery failure(s) from Gmail.`,
+      result: { totalFound: data.bouncesFiltered, updatedCount }
     });
   } catch (err) {
     res.status(500).json({ error: 'Auto-sync failed: ' + err.message });
@@ -1910,11 +2224,17 @@ app.post('/api/extract-resume', upload.single('resume'), async (req, res) => {
       return res.status(400).json({ error: 'No resume PDF provided.' });
     }
 
-    // Persist as active_resume.pdf for zero-manual campaign runs
-    const activeResumePath = path.join(DATA_DIR, 'active_resume.pdf');
-    fs.writeFileSync(activeResumePath, buffer);
-
-    const parsedData = await pdfParse(buffer);
+    let parsedData;
+    try {
+      parsedData = await pdfParse(Uint8Array.from(buffer));
+    } catch (err) {
+      return res.status(400).json({ error: 'Unable to read the resume PDF: ' + err.message });
+    }
+    if (req.file) {
+      const activeResumePath = path.join(DATA_DIR, 'active_resume.pdf');
+      fs.writeFileSync(activeResumePath, buffer);
+      PDF_BUFFER_CACHE.delete(activeResumePath);
+    }
     const text = parsedData.text || '';
     const lines = text.split('\n').map(l => l.trim()).filter(Boolean);
 
@@ -1995,7 +2315,12 @@ app.post('/api/extract-contacts', upload.single('pdf'), async (req, res) => {
       return res.status(400).json({ error: 'No PDF file uploaded.' });
     }
 
-    const parsedData = await pdfParse(req.file.buffer);
+    let parsedData;
+    try {
+      parsedData = await pdfParse(Uint8Array.from(req.file.buffer));
+    } catch (err) {
+      return res.status(400).json({ error: 'Unable to read the contacts PDF: ' + err.message });
+    }
     const text = parsedData.text || '';
     
     // Vault tracking
@@ -2154,28 +2479,12 @@ app.post('/api/autonomous/start', upload.single('resume'), async (req, res) => {
     }
 
     const senderName = (req.body.senderName || req.body.name || 'Ketan Tiwari').trim();
-    const subject = (req.body.subject || 'Application: Software Engineering & AI Intern - Ketan Tiwari - {{company}}').trim();
-    const message = (req.body.message || `Dear {{name}},
-
-I hope you are doing well.
-
-I am writing to express my strong interest in Software Engineering, Full-Stack, and AI Internship opportunities at {{company}}.
-
-I am a Full-Stack & Generative AI Engineer with hands-on experience building production-ready LLM/RAG pipelines, autonomous agentic workflows, scalable backend APIs, and modern web applications with React and Node.js. I am eager to contribute directly to impactful projects and learn from your talented engineering team.
-
-Please find my updated resume attached for your review. I would welcome the opportunity for a brief conversation to discuss how I can add immediate value to your team.
-
-Thank you for your time and consideration.
-
-Best regards,
-Ketan Tiwari
-{{sender_email}}`).trim();
+    const subject = (req.body.subject || '').trim();
+    const message = (req.body.message || '').trim();
 
     const batchSize = parseInt(req.body.batchSize, 10) || 60;
-    const pauseMinutes = parseInt(req.body.pauseMinutes, 10) || 6;
-    const activeAccounts = getSenderAccounts().filter(a => a.active);
-    const safeDailyQuota = Math.max(100, (activeAccounts.length || 1) * 100);
-    const dailyLimit = req.body.dailyLimit && parseInt(req.body.dailyLimit, 10) >= safeDailyQuota ? parseInt(req.body.dailyLimit, 10) : safeDailyQuota;
+    const pauseMinutes = req.body.pauseMinutes !== undefined ? parseInt(req.body.pauseMinutes, 10) : 0;
+    const dailyLimit = req.body.dailyLimit ? parseInt(req.body.dailyLimit, 10) : 300;
 
     const payload = {
       resume: {
@@ -2194,7 +2503,7 @@ Ketan Tiwari
     res.json({
       success: true,
       dryRun,
-      message: `Autonomous Dual-Engine started! ${dryRun ? '🧪 [DRY-RUN MODE: ZERO EMAILS SENT] ' : ''}Targeting 250 Indian Startups + 150 Foreign HRs in safe batches of ${batchSize} with ${pauseMinutes}-min cooldown breaks.`,
+      message: `Autonomous Dual-Engine started! ${dryRun ? '🧪 [DRY-RUN MODE: ZERO EMAILS SENT] ' : ''}Targeting 250 Indian Startups + 50 Foreign HRs in safe batches of ${batchSize} with ${pauseMinutes}-min cooldown breaks.`,
       status: campaignEngine.getStatus()
     });
   } catch (err) {
@@ -2277,6 +2586,504 @@ app.post('/api/autonomous/ai-discover', async (req, res) => {
 
 // ---------------- INBOX RESPONSE RADAR ENDPOINTS ----------------
 // Get cached classified responses
+
+// ---------------- FOREIGN COMPANIES DIRECTORY & STATS ENDPOINT ----------------
+app.get('/api/foreign-companies', (req, res) => {
+  try {
+    const domainToSentMap = new Map();
+    for (const entry of sentLogManager.getDeliveryHistory()) {
+      const domain = sanitizeApexDomain(entry.email?.split('@')[1]);
+      if (!domain) continue;
+      const previous = domainToSentMap.get(domain);
+      const timestamp = Date.parse(entry.timestamp || entry.bouncedAt) || 0;
+      if (!previous || timestamp >= previous.timestamp) {
+        domainToSentMap.set(domain, { entry, timestamp });
+      }
+    }
+
+    let sentCount = 0;
+    let failedCount = 0;
+    let pendingCount = 0;
+    let replyCount = 0;
+    const byRegion = Object.create(null);
+    const repliesByDomain = new Map();
+    const replies = getCachedResponses().genuine;
+    for (const reply of Array.isArray(replies) ? replies : []) {
+      const domain = sanitizeApexDomain(reply.senderEmail?.split('@')[1]);
+      if (domain && !repliesByDomain.has(domain)) repliesByDomain.set(domain, reply);
+    }
+
+    const enrichedList = FOREIGN_MASTER_COMPANIES.map(item => {
+      const domain = sanitizeApexDomain(item.domain);
+      const sentEntry = domainToSentMap.get(domain)?.entry;
+      const reply = repliesByDomain.get(domain);
+      if (reply) replyCount++;
+      
+      let status = 'not_sent';
+      let sentAt = null;
+      let senderAccount = null;
+
+      if (sentEntry) {
+        status = sentEntry.bounced ? 'bounced' : (sentEntry.status || 'sent');
+        sentAt = sentEntry.timestamp;
+        senderAccount = sentEntry.senderAccount || sentEntry.sender;
+        if (status === 'sent') {
+          sentCount++;
+        } else {
+          failedCount++;
+        }
+      } else {
+        pendingCount++;
+      }
+
+      const reg = item.type || 'Foreign';
+      if (!byRegion[reg]) byRegion[reg] = [];
+      byRegion[reg].push(item.company);
+
+      return {
+        company: item.company,
+        domain: item.domain,
+        type: reg,
+        email: sentEntry ? sentEntry.email : (item.email || `jobs@${item.domain}`),
+        status,
+        sentAt,
+        senderAccount,
+        hasReply: Boolean(reply),
+        gmailSearchUrl: reply?.gmailSearchUrl || null
+      };
+    });
+
+    res.json({
+      total: FOREIGN_MASTER_COMPANIES.length,
+      sentCount,
+      failedCount,
+      pendingCount,
+      replyCount,
+      byRegion,
+      companies: enrichedList
+    });
+  } catch (err) {
+    console.error('Error fetching foreign companies:', err);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+
+// ---------------- TECHNICAL OPPORTUNITIES RADAR ENDPOINTS ----------------
+const OPP_FILE = path.join(DATA_DIR, 'opportunities.json');
+const SAVED_OPP_FILE = path.join(DATA_DIR, 'saved_opportunities.json');
+const APPLIED_OPP_FILE = path.join(DATA_DIR, 'applied_opportunities.json');
+
+const multiFileCompanyStorage = require('./services/multiFileCompanyStorage');
+
+function loadOpportunitiesData() {
+  try {
+    return multiFileCompanyStorage.loadOpportunitiesWithFallback();
+  } catch (e) {
+    try {
+      if (fs.existsSync(OPP_FILE)) {
+        return JSON.parse(fs.readFileSync(OPP_FILE, 'utf8') || '[]');
+      }
+    } catch (e2) {}
+    return [];
+  }
+}
+
+function saveOpportunitiesData(opps) {
+  try {
+    return multiFileCompanyStorage.saveAcrossMultipleFiles(opps);
+  } catch (e) {
+    try {
+      fs.writeFileSync(OPP_FILE, JSON.stringify(opps, null, 2), 'utf8');
+    } catch (e2) {}
+  }
+}
+
+function loadSavedOppRecords() {
+  try {
+    if (fs.existsSync(SAVED_OPP_FILE)) {
+      const data = JSON.parse(fs.readFileSync(SAVED_OPP_FILE, 'utf8') || '[]');
+      return Array.isArray(data) ? data.filter(item => typeof savedOppId(item) === 'string') : [];
+    }
+  } catch (e) {}
+  return [];
+}
+
+function savedOppId(item) {
+  return typeof item === 'string' ? item : item?.id;
+}
+
+function loadAppliedOppRecords() {
+  try {
+    if (fs.existsSync(APPLIED_OPP_FILE)) {
+      const data = JSON.parse(fs.readFileSync(APPLIED_OPP_FILE, 'utf8') || '{}');
+      if (Array.isArray(data)) return data.filter(item => typeof item?.opportunityId === 'string');
+      return Object.entries(data || {}).map(([opportunityId, status]) => ({ opportunityId, status }));
+    }
+  } catch (e) {}
+  return [];
+}
+
+function loadAppliedOppMap() {
+  return Object.fromEntries(loadAppliedOppRecords().map(({ opportunityId, status }) => [opportunityId, status]));
+}
+
+// Helper to guarantee platform details
+function ensurePlatformDetails(opp) {
+  if (opp.platform && opp.platformKey) {
+    return opp;
+  }
+  const u = (opp.directApplyUrl || opp.sourceUrl || '').toLowerCase();
+  const s = (opp.sourceName || '').toLowerCase();
+  let platform = 'Direct ATS';
+  let platformBadge = '🏢 Direct ATS';
+  let platformColor = '#10b981';
+  let platformKey = 'ats';
+  let platformActionText = '🏢 Open ATS Portal ↗';
+
+  if (u.includes('linkedin.com') || s.includes('linkedin')) {
+    platform = 'LinkedIn';
+    platformBadge = '🔵 LinkedIn Jobs';
+    platformColor = '#0a66c2';
+    platformKey = 'linkedin';
+    platformActionText = '🔵 View on LinkedIn ↗';
+  } else if (u.includes('naukri.com') || s.includes('naukri')) {
+    platform = 'Naukri';
+    platformBadge = '🟡 Naukri.com';
+    platformColor = '#ff7555';
+    platformKey = 'naukri';
+    platformActionText = '🟡 View on Naukri ↗';
+  } else if (u.includes('wellfound.com') || u.includes('angel.co') || s.includes('wellfound')) {
+    platform = 'Wellfound';
+    platformBadge = '🔴 Wellfound';
+    platformColor = '#ea4c89';
+    platformKey = 'wellfound';
+    platformActionText = '🔴 View on Wellfound ↗';
+  } else if (u.includes('indeed.com') || s.includes('indeed')) {
+    platform = 'Indeed';
+    platformBadge = '🟢 Indeed';
+    platformColor = '#2164f3';
+    platformKey = 'indeed';
+    platformActionText = '🟢 View on Indeed ↗';
+  } else if (u.includes('hackerearth.com') || u.includes('unstop.com') || s.includes('hackerearth') || s.includes('unstop') || s.includes('assessment') || s.includes('challenge')) {
+    platform = 'Assessment';
+    platformBadge = '🏆 Assessments';
+    platformColor = '#8b5cf6';
+    platformKey = 'assessment';
+    platformActionText = '🏆 Start Assessment ↗';
+  }
+
+  return {
+    ...opp,
+    platform,
+    platformBadge,
+    platformColor,
+    platformKey,
+    platformActionText: opp.platformActionText || platformActionText
+  };
+}
+
+// 1. Stats endpoint
+app.get('/api/opportunities/stats', (req, res) => {
+  try {
+    const opps = loadOpportunitiesData();
+    const savedIds = new Set(loadSavedOppRecords().map(savedOppId));
+    const appliedMap = loadAppliedOppMap();
+
+    let verifiedCount = 0;
+    let mumbaiCount = 0;
+    let remoteIndiaCount = 0;
+    let relocationConfirmedCount = 0;
+    let assessmentCount = 0;
+    let undisclosedCount = 0;
+
+    let linkedinCount = 0;
+    let naukriCount = 0;
+    let wellfoundCount = 0;
+    let indeedCount = 0;
+    let atsCount = 0;
+
+    for (const rawOpp of opps) {
+      const opp = ensurePlatformDetails(rawOpp);
+      if ((opp.verification?.status || opp.verificationStatus) === 'VERIFIED') verifiedCount++;
+      const locationRule = opp.verification?.locationEligibility?.ruleMatched;
+      const location = `${opp.location || ''} ${opp.workMode || ''}`;
+      if (locationRule === 'MUMBAI_LOCAL' || /mumbai|thane|powai|andheri|goregaon/i.test(location)) mumbaiCount++;
+      if (locationRule === 'EXPLICIT_INDIA_REMOTE' || /\bremote\b/i.test(location)) remoteIndiaCount++;
+      if (opp.relocationAssistance) relocationConfirmedCount++;
+      if (opp.isAssessment) assessmentCount++;
+      if (opp.compensation && opp.compensation.isUndisclosed) undisclosedCount++;
+
+      if (opp.platformKey === 'linkedin') linkedinCount++;
+      else if (opp.platformKey === 'naukri') naukriCount++;
+      else if (opp.platformKey === 'wellfound') wellfoundCount++;
+      else if (opp.platformKey === 'indeed') indeedCount++;
+      else if (opp.platformKey === 'ats') atsCount++;
+    }
+
+    res.json({
+      totalActive: opps.length,
+      verifiedCount,
+      mumbaiCount,
+      remoteIndiaCount,
+      relocationConfirmedCount,
+      assessmentCount,
+      undisclosedCount,
+      linkedinCount,
+      naukriCount,
+      wellfoundCount,
+      indeedCount,
+      atsCount,
+      savedCount: savedIds.size,
+      appliedCount: Object.keys(appliedMap).length
+    });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// 2. List opportunities endpoint
+app.get('/api/opportunities', (req, res) => {
+  try {
+    const opps = loadOpportunitiesData();
+    const savedIds = new Set(loadSavedOppRecords().map(savedOppId));
+    const appliedMap = loadAppliedOppMap();
+
+    const limit = Math.max(1, Math.min(1000, parseInt(req.query.limit, 10) || 1000));
+    const platformFilter = typeof req.query.platform === 'string' ? req.query.platform.toLowerCase() : 'all';
+
+    let processed = opps.map(ensurePlatformDetails);
+
+    if (platformFilter !== 'all') {
+      processed = processed.filter(opp => {
+        const pKey = (opp.platformKey || opp.platform || '').toLowerCase();
+        return pKey.includes(platformFilter);
+      });
+    }
+
+    const enriched = processed.slice(0, limit).map(opp => {
+      const isSaved = savedIds.has(opp.id);
+      const applicationStatus = Object.hasOwn(appliedMap, opp.id)
+        ? appliedMap[opp.id]
+        : (opp.applicationStatus || 'unapplied');
+      return {
+        ...opp,
+        isSaved,
+        applicationStatus,
+        freshness: listingFreshness(opp)
+      };
+    });
+
+    res.json({
+      total: enriched.length,
+      opportunities: enriched
+    });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+const FOLLOW_UP_FILE = path.join(DATA_DIR, 'follow_ups.json');
+
+function loadFollowUpState() {
+  if (!fs.existsSync(FOLLOW_UP_FILE)) return {};
+  const state = JSON.parse(fs.readFileSync(FOLLOW_UP_FILE, 'utf8'));
+  return state && typeof state === 'object' && !Array.isArray(state) ? state : {};
+}
+
+function getFollowUpQueue(state) {
+  const replies = getCachedResponses().genuine;
+  return buildFollowUps({
+    history: sentLogManager.getDeliveryHistory(),
+    replies: Array.isArray(replies) ? replies : [],
+    applications: loadAppliedOppRecords(),
+    opportunities: loadOpportunitiesData(),
+    saved: new Set(loadSavedOppRecords().map(savedOppId)),
+    state,
+    isSuppressed: email => suppressionService.isSuppressed(email)
+  });
+}
+
+app.get('/api/follow-ups', (req, res) => {
+  try {
+    res.json({ today: indiaDay(Date.now()), items: getFollowUpQueue(loadFollowUpState()) });
+  } catch {
+    res.status(500).json({ error: 'Could not load follow-ups.' });
+  }
+});
+
+app.patch('/api/follow-ups', (req, res) => {
+  try {
+    const { id, action, dueOn } = req.body;
+    if (typeof id !== 'string' || !['done', 'reschedule'].includes(action)) {
+      return res.status(400).json({ error: 'Choose a follow-up and an action.' });
+    }
+    if (action === 'reschedule' && (parseDay(dueOn) === null || dueOn < indiaDay(Date.now()))) {
+      return res.status(400).json({ error: 'Choose today or a future date.' });
+    }
+    const state = loadFollowUpState();
+    if (!getFollowUpQueue(state).some(item => item.id === id)) {
+      return res.status(404).json({ error: 'This follow-up is no longer in the queue.' });
+    }
+    state[id] = action === 'done' ? { done: true } : { dueOn };
+    const temporaryFile = FOLLOW_UP_FILE + '.tmp';
+    fs.writeFileSync(temporaryFile, JSON.stringify(state, null, 2), 'utf8');
+    fs.renameSync(temporaryFile, FOLLOW_UP_FILE);
+    res.json({ today: indiaDay(Date.now()), items: getFollowUpQueue(state) });
+  } catch {
+    res.status(500).json({ error: 'Could not update this follow-up.' });
+  }
+});
+
+// 3. Save / Bookmark toggle endpoint
+app.post('/api/opportunities/save', (req, res) => {
+  try {
+    const { opportunityId } = req.body;
+    if (typeof opportunityId !== 'string' || !opportunityId.trim()) {
+      return res.status(400).json({ error: 'Opportunity ID is required.' });
+    }
+    const saved = loadSavedOppRecords();
+    const remaining = saved.filter(item => savedOppId(item) !== opportunityId);
+    const isSaved = remaining.length === saved.length;
+    if (isSaved) remaining.push(opportunityId);
+    fs.writeFileSync(SAVED_OPP_FILE, JSON.stringify(remaining, null, 2), 'utf8');
+    res.json({ success: true, isSaved });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// 4. Update status endpoint
+app.post('/api/opportunities/status', (req, res) => {
+  try {
+    const { opportunityId, status } = req.body;
+    if (typeof opportunityId !== 'string' || !opportunityId.trim() ||
+        !['applied', 'interviewing', 'offer', 'rejected', 'saved', 'unapplied'].includes(status)) {
+      return res.status(400).json({ error: 'Opportunity ID and a valid application status are required.' });
+    }
+    const applied = loadAppliedOppRecords();
+    const prior = applied.find(item => item.opportunityId === opportunityId);
+    const remaining = applied.filter(item => item.opportunityId !== opportunityId);
+    if (status !== 'unapplied') {
+      remaining.push({ ...prior, opportunityId, status, updatedAt: new Date().toISOString() });
+    }
+    fs.writeFileSync(APPLIED_OPP_FILE, JSON.stringify(remaining, null, 2), 'utf8');
+    res.json({ success: true, opportunityId, status });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// 5. Draft email pitch endpoint
+app.post('/api/opportunities/draft-email', (req, res) => {
+  try {
+    const { opportunityId } = req.body;
+    const opps = loadOpportunitiesData();
+    const opp = opps.find(o => o.id === opportunityId);
+    if (!opp) return res.status(404).json({ error: 'This listing is no longer in the catalog.' });
+    const company = opp.company || 'Engineering Team';
+    const role = opp.role || opp.title || 'Software Engineering / AI Opportunity';
+    const sender = getSenderAccounts().find(a => a.active)?.user || '';
+
+    const subject = `Application: ${role} - Ketan Tiwari - ${company}`;
+    const body = `Dear ${company} Hiring Team,
+
+I hope you are doing well.
+
+I am writing to express my strong interest in the ${role} opening at ${company}.
+
+Having completed my B.Tech in Computer Science, I operate as an autonomous, full-lifecycle engineer who takes complex AI & backend architectures from design directly into production. I have hands-on experience building production-ready LLM/RAG pipelines, autonomous agentic workflows, scalable backend APIs, and modern web applications with React and Node.js, with strong experience across both frontend and backend development.
+
+Please find my updated resume attached for your review. I would welcome the opportunity for a brief introductory conversation.
+
+Thank you for your time and consideration.
+
+Best regards,
+Ketan Tiwari
+${sender}`.trimEnd();
+
+    res.json({
+      success: true,
+      company,
+      role,
+      draft: {
+        subject,
+        body
+      }
+    });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+const hiringScansInProgress = new Set();
+
+function hiringScanFile(mode) {
+  return path.join(DATA_DIR, `hiring_radar_${mode}.json`);
+}
+
+app.get('/api/opportunities/hiring-drives', (req, res) => {
+  const mode = req.query.mode;
+  if (!hiringModes.includes(mode)) return res.status(400).json({ error: 'Invalid scan mode.' });
+  try {
+    const file = hiringScanFile(mode);
+    if (!fs.existsSync(file)) return res.json({ mode, scannedAt: null, items: [] });
+    const cached = JSON.parse(fs.readFileSync(file, 'utf8'));
+    return res.json({ ...cached, items: cached.items.filter(item => stillActionable(item)) });
+  } catch {
+    return res.status(500).json({ error: 'Could not load previous scan results.' });
+  }
+});
+
+app.post('/api/opportunities/hiring-drives/scan', async (req, res) => {
+  const { mode } = req.body;
+  if (!hiringModes.includes(mode)) return res.status(400).json({ error: 'Invalid scan mode.' });
+  if (hiringScansInProgress.has(mode)) return res.status(409).json({ error: 'This scan is already running.' });
+  if (mode !== 'mumbai' && !tavilySearch.hasActiveKeys()) return res.status(503).json({ error: 'Tavily has no active search key. Check the backend API configuration.' });
+  hiringScansInProgress.add(mode);
+  try {
+    const data = await runHiringScan(mode, {
+      search: (query, options) => tavilySearch.search(query, options),
+      readPages: (urls, options) => tavilySearch.extractPages(urls, options),
+      extract: extractHiringListings,
+      boards: mode === 'mumbai' ? boardSeeds() : [],
+      readBoard
+    });
+    data.items = data.items.filter(item => stillActionable(item));
+    const file = hiringScanFile(mode);
+    fs.writeFileSync(file + '.tmp', JSON.stringify(data, null, 2), 'utf8');
+    fs.renameSync(file + '.tmp', file);
+    return res.json(data);
+  } catch (err) {
+    return res.status(502).json({ error: err.message });
+  } finally {
+    hiringScansInProgress.delete(mode);
+  }
+});
+
+// 6. Live Verification Scan endpoint (Live Gemini & Direct ATS Enrichment)
+let opportunityScanRunning = false;
+app.post('/api/opportunities/discover', (req, res) => {
+  if (opportunityScanRunning) {
+    return res.status(409).json({ error: 'A discovery scan is already running.' });
+  }
+  const scriptPath = path.join(__dirname, 'scripts', 'enrich_with_gemini_and_direct_ats.js');
+  if (!fs.existsSync(scriptPath)) {
+    return res.status(503).json({ error: 'Live discovery is unavailable in this preview.' });
+  }
+  const { execFile } = require('child_process');
+  opportunityScanRunning = true;
+  execFile(process.execPath, [scriptPath], { timeout: 5 * 60 * 1000, windowsHide: true }, error => {
+    opportunityScanRunning = false;
+    if (error) {
+      console.error('Opportunity discovery failed:', error.message);
+      return res.status(502).json({ error: 'Discovery could not finish. Previously saved listings are still available.' });
+    }
+    const total = loadOpportunitiesData().length;
+    res.json({ success: true, total });
+  });
+});
+
 app.get('/api/inbox/responses', (req, res) => {
   try {
     const data = getCachedResponses();
@@ -2289,15 +3096,78 @@ app.get('/api/inbox/responses', (req, res) => {
 // Trigger live IMAP inbox synchronization
 app.post('/api/inbox/sync', async (req, res) => {
   try {
-    const maxMessages = parseInt(req.body.maxMessages, 10) || 150;
+    const maxMessages = Math.max(1, Math.min(150, parseInt(req.body?.maxMessages, 10) || 150));
     const result = await syncInboxResponses({ maxMessages });
     res.json({
       success: true,
-      message: `Inbox synced! Discovered ${result.stats.genuineCount} genuine recruiter responses and ${result.stats.automatedCount} automated acks (${result.bouncesFiltered} bounces filtered).`,
+      message: `Synced ${result.sync.completed} of ${result.sync.attempted} mailboxes.`,
       data: result
     });
   } catch (err) {
     res.status(500).json({ error: 'Failed to sync inbox: ' + err.message });
+  }
+});
+
+// ---------------- AUTONOMOUS REFERRAL & REROUTE ENDPOINTS ----------------
+app.get('/api/referrals/pending', async (req, res) => {
+  try {
+    const pending = await referralRerouteService.findPendingReferrals();
+    res.json({ success: true, count: pending.length, referrals: pending });
+  } catch (err) {
+    res.status(500).json({ error: 'Failed to find referrals: ' + err.message });
+  }
+});
+
+app.post('/api/referrals/dispatch', async (req, res) => {
+  try {
+    const { referral, dryRun = false } = req.body;
+    if (!referral || !referral.targetEmail) {
+      return res.status(400).json({ error: 'Referral with targetEmail is required' });
+    }
+    const result = await referralRerouteService.dispatchReferralEmail(referral, { dryRun });
+    res.json({ success: true, result });
+  } catch (err) {
+    if (err.code === 'OUTREACH_DUPLICATE') return res.status(409).json({ error: err.message });
+    res.status(500).json({ error: 'Failed to dispatch referral: ' + err.message });
+  }
+});
+
+// ---------------- TATA TRUST WATCHER ENDPOINTS ----------------
+app.get('/api/tata-trust/status', (req, res) => {
+  try {
+    const status = tataTrustWatcher.getStatus();
+    res.json(status);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/tata-trust/ack', (req, res) => {
+  try {
+    const { id = 'all' } = req.body;
+    const result = tataTrustWatcher.acknowledgeReply(id);
+    res.json({ success: true, status: result });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/tata-trust/sync', async (req, res) => {
+  try {
+    const result = await tataTrustWatcher.syncTataTrust();
+    res.json(result);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/tata-trust/open', (req, res) => {
+  try {
+    const account = req.body.account || 'tiwariketan045@gmail.com';
+    const result = tataTrustWatcher.openInEmailClient(account);
+    res.json(result);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
   }
 });
 
@@ -2379,6 +3249,7 @@ app.post('/api/bounces/purge-sent', async (req, res) => {
 
 // Trigger full autonomous multi-inbox sweep across ALL sender accounts (Inbox + Sent Mail)
 app.post('/api/bounces/auto-sweep', async (req, res) => {
+  if (manualStartup) return res.json({ totalPurged: 0 });
   try {
     const sweepHistorical = req.body.sweepHistorical !== false;
     const result = await bouncePurgeService.autoPurgeAllAccounts({
@@ -2464,13 +3335,13 @@ app.post('/api/bounces/empty-trash', async (req, res) => {
   }
 });
 
-// Autonomous 5-Minute Sweeper Status & Interval
-const AUTO_SYNC_INTERVAL_MS = 5 * 60 * 1000; // 5 minutes
+// Autonomous 30-Second Ghost Sweeper Status & Interval
+const AUTO_SYNC_INTERVAL_MS = 30 * 1000; // 30 seconds
 let lastAutoPurgeAt = null;
 let nextAutoPurgeAt = Date.now() + 10 * 1000;
 let lastAutoPurgeSummary = null;
 
-// Get autonomous 5-min sweeper status & countdown
+// Get autonomous 30-sec sweeper status & countdown
 app.get('/api/bounces/auto-status', (req, res) => {
   const remainingMs = Math.max(0, nextAutoPurgeAt - Date.now());
   res.json({
@@ -2480,6 +3351,143 @@ app.get('/api/bounces/auto-status', (req, res) => {
     lastAutoPurgeAt,
     nextAutoPurgeAt: new Date(nextAutoPurgeAt).toISOString(),
     lastSummary: lastAutoPurgeSummary
+  });
+});
+
+function describeCampaignContact(r) {
+  const rawCompany = r.company || 'your team';
+  const displayCompany = sanitizeCompanyName(rawCompany);
+  let displayName = r.name || 'Hiring Manager';
+  if (!displayName || displayName === 'Hiring Manager' || displayName.includes(':') || displayName.toLowerCase().includes('talent team') || displayName.toLowerCase().includes('hiring team')) {
+    displayName = `${displayCompany} Talent Team`;
+  }
+  return { displayCompany, displayName };
+}
+
+function prepareCampaignMessage(r, payload, isAutonomous, senderEmail) {
+  const { displayCompany, displayName } = describeCampaignContact(r);
+  const leadClassification = classifyLead(r);
+  const rawSubject = (!isAutonomous && payload?.subject && payload.subject.trim())
+    ? payload.subject
+    : leadClassification.subjectTemplate;
+  const rawMessage = (!isAutonomous && payload?.message && payload.message.trim())
+    ? payload.message
+    : leadClassification.messageTemplate;
+
+  // Safe replace using function replacer to prevent $1, $2, $& corruption
+  let personalizedSubject = rawSubject
+    .replace(/{{\s*name\s*}}/gi, () => displayName)
+    .replace(/{{\s*company\s*}}/gi, () => displayCompany)
+    .replace(/{{\s*title\s*}}/gi, () => (r.title || 'Role'))
+    .replace(/{{\s*role_focus\s*}}/gi, () => (leadClassification.pitchRoleTitle || 'Role'))
+    .replace(/{{\s*compensation_benchmark\s*}}/gi, () => (leadClassification.compensationEstimate || 'standard market rates'));
+
+  let personalizedMessage = rawMessage
+    .replace(/{{\s*name\s*}}/gi, () => displayName)
+    .replace(/{{\s*company\s*}}/gi, () => displayCompany)
+    .replace(/{{\s*title\s*}}/gi, () => (r.title || 'the open role'))
+    .replace(/{{\s*role_focus\s*}}/gi, () => (leadClassification.pitchRoleTitle || 'open role'))
+    .replace(/{{\s*compensation_benchmark\s*}}/gi, () => (leadClassification.compensationEstimate || 'standard market rates'));
+
+  const allKnownSenders = getSenderAccounts().map(a => a.user).filter(Boolean);
+  allKnownSenders.forEach(u => {
+    personalizedMessage = personalizedMessage.split(u).join(senderEmail);
+  });
+  personalizedMessage = personalizedMessage
+    .replace(/{{\s*(sender_email|email|my_email)\s*}}/gi, () => senderEmail)
+    .replace(
+      /(Ketan Tiwari\s*\n\s*)([a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,})/i,
+      (match, p1) => `${p1}${senderEmail}`
+    );
+
+  if (displayName && displayName !== 'Hiring Manager') {
+    personalizedMessage = personalizedMessage.replace(/^Dear\s+Hiring\s+Manager,/i, () => `Dear ${displayName},`);
+  }
+  if (displayCompany && displayCompany !== 'your team' && displayCompany !== 'your company') {
+    personalizedMessage = personalizedMessage.replace(/at\s+your\s+company/gi, () => `at ${displayCompany}`);
+    if (!personalizedSubject.toLowerCase().includes(displayCompany.toLowerCase()) && !personalizedSubject.includes('{{')) {
+      personalizedSubject = `${personalizedSubject} - ${displayCompany}`;
+    }
+  }
+
+  return { leadClassification, personalizedSubject, personalizedMessage };
+}
+
+function getCampaignReview(recipients) {
+  const processed = sentLogManager.getSentEmailsSet();
+  const seen = new Set();
+  const acceptedKeys = new Set();
+  const eligible = [];
+  const skipped = { invalid: 0, duplicate: 0, suppressed: 0, contacted: 0 };
+  for (const recipient of recipients) {
+    const email = normalizeEmail(typeof recipient === 'string' ? recipient : recipient?.email).toLowerCase();
+    if (!validateSyntax(email).valid) {
+      skipped.invalid++;
+      continue;
+    }
+    if (seen.has(email)) {
+      skipped.duplicate++;
+      continue;
+    }
+    seen.add(email);
+    if (suppressionService.isSuppressed(email)) {
+      skipped.suppressed++;
+      continue;
+    }
+    const contact = {
+      ...(typeof recipient === 'object' ? recipient : {}),
+      email,
+      name: typeof recipient?.name === 'string' ? recipient.name : '',
+      company: typeof recipient?.company === 'string' ? recipient.company : '',
+      title: typeof recipient?.title === 'string' ? recipient.title : ''
+    };
+    const { displayCompany } = describeCampaignContact(contact);
+    const identity = { ...contact, displayCompany };
+    if (processed.has(email) || outreach.duplicate(identity)) {
+      skipped.contacted++;
+      continue;
+    }
+    const keys = outreach.outreachKeys(identity);
+    if (keys.some(key => acceptedKeys.has(key))) {
+      skipped.duplicate++;
+      continue;
+    }
+    keys.forEach(key => acceptedKeys.add(key));
+    eligible.push(contact);
+  }
+  return { eligible, skipped };
+}
+
+app.post('/api/campaign/review', (req, res) => {
+  const { recipients, subject, message, resumeName, sampleEmail } = req.body;
+  if (!Array.isArray(recipients) || typeof subject !== 'string' || !subject.trim() ||
+      typeof message !== 'string' || !message.trim()) {
+    return res.status(400).json({ error: 'Provide recipients, a subject, and a message.' });
+  }
+  const { eligible, skipped } = getCampaignReview(recipients);
+  const lead = eligible.find(contact => contact.email === sampleEmail) || eligible[0];
+  let sample = null;
+  if (lead) {
+    const sender = getSenderAccounts().find(account => account.active)?.user || '{{sender_email}}';
+    const { leadClassification, personalizedSubject, personalizedMessage } =
+      prepareCampaignMessage(lead, { subject, message }, false, sender);
+    const defaultResume = getDefaultResumePath();
+    sample = {
+      email: lead.email,
+      subject: personalizedSubject,
+      message: personalizedMessage,
+      attachment: leadClassification.resumePath && fs.existsSync(leadClassification.resumePath)
+        ? leadClassification.resumeFilename
+        : typeof resumeName === 'string' && resumeName
+          ? path.basename(resumeName)
+          : defaultResume ? path.basename(defaultResume) : null
+    };
+  }
+  return res.json({
+    total: recipients.length,
+    eligible: eligible.map(({ email }) => email),
+    skipped,
+    sample
   });
 });
 
@@ -2495,7 +3503,7 @@ app.post('/api/campaign/start', upload.single('resume'), (req, res) => {
       const defaultPdfPath = getDefaultResumePath();
       if (defaultPdfPath && fs.existsSync(defaultPdfPath)) {
         resumeFileBuffer = fs.readFileSync(defaultPdfPath);
-        resumeFileName = 'Ketan_Resume.pdf';
+        resumeFileName = path.basename(defaultPdfPath);
       } else {
         return res.status(400).json({ error: 'Resume PDF is required to start a campaign.' });
       }
@@ -2505,7 +3513,7 @@ app.post('/api/campaign/start', upload.single('resume'), (req, res) => {
     const subject = (req.body.subject || '').trim();
     const message = (req.body.message || '').trim();
     const batchSize = parseInt(req.body.batchSize, 10) || 60;
-    const pauseMinutes = parseInt(req.body.pauseMinutes, 10) || 6;
+    const pauseMinutes = req.body.pauseMinutes !== undefined ? parseInt(req.body.pauseMinutes, 10) : 0;
 
     if (!subject) return res.status(400).json({ error: 'Subject line is required.' });
     if (!message) return res.status(400).json({ error: 'Cover message body is required.' });
@@ -2590,7 +3598,7 @@ app.post('/api/campaign/update-config', (req, res) => {
       campaignEngine.batchSize = parseInt(batchSize, 10);
       campaignEngine.totalBatches = Math.ceil(campaignEngine.queue.length / campaignEngine.batchSize) + campaignEngine.currentBatchNumber;
     }
-    if (pauseMinutes && parseInt(pauseMinutes, 10) > 0) {
+    if (pauseMinutes !== undefined && /^\d+$/.test(String(pauseMinutes))) {
       campaignEngine.pauseDurationMs = parseInt(pauseMinutes, 10) * 60 * 1000;
     }
     if (subject && subject.trim()) {
@@ -2625,12 +3633,7 @@ app.get('/api/campaign/status', (req, res) => {
 app.get('/api/campaign/vault', (req, res) => {
   try {
     const vaultDocs = getVaultHistory();
-    let sentLog = [];
-    if (fs.existsSync(SENT_LOG_FILE)) {
-      sentLog = JSON.parse(fs.readFileSync(SENT_LOG_FILE, 'utf8') || '[]');
-    }
-
-    const sentOnly = sentLog.filter(s => s.status === 'sent');
+    const sentOnly = sentLogManager.getDeliveryHistory().filter(entry => entry.status === 'sent');
     const docMap = new Map();
 
     // Initialize map from known vault documents
@@ -2799,18 +3802,38 @@ app.post('/api/send', upload.single('resume'), async (req, res) => {
     }
 
     const isDryRun = req.body.dryRun === 'true' || req.body.dryRun === true;
-    const transporter = isDryRun ? null : createTransporter();
+    if (!isDryRun && !getSenderAccounts().some(account => account.active)) {
+      return res.status(400).json({ error: 'Connect a Gmail sender before sending emails.' });
+    }
     const results = [];
     let sentCount = 0;
     let failedCount = 0;
     let suppressedCount = 0;
     let deferredCount = 0;
+    let duplicateCount = 0;
+    const simulatedKeys = new Set();
 
     for (let i = 0; i < validRecipients.length; i++) {
       const recipient = validRecipients[i];
       const rawEmail = recipient.email;
-      const displayName = recipient.name || 'Hiring Manager';
-      const displayCompany = recipient.company || 'your team';
+      const displayCompany = sanitizeCompanyName(recipient.company || 'your team');
+      const identity = { ...recipient, email: rawEmail, displayCompany };
+      let displayName = recipient.name || 'Hiring Manager';
+      if (!displayName || displayName === 'Hiring Manager' || displayName.includes(':') || displayName.toLowerCase().includes('talent team') || displayName.toLowerCase().includes('hiring team')) {
+        displayName = `${displayCompany} Talent Team`;
+      }
+
+      function skipDuplicate() {
+        duplicateCount++;
+        results.push({
+          email: rawEmail, name: displayName, company: displayCompany, status: 'skipped_duplicate',
+          reason: 'Outreach already sent or in progress for this company or address.', timestamp: new Date().toISOString()
+        });
+      }
+      if (outreach.duplicate(identity)) {
+        skipDuplicate();
+        continue;
+      }
 
       // 1. Full Recipient Validation Pipeline (Syntax, Suppression, DNS MX, A/AAAA fallback, Provider)
       const valRes = await validateRecipient(rawEmail);
@@ -2853,6 +3876,12 @@ app.post('/api/send', upload.single('resume'), async (req, res) => {
 
       // 2. Dry-Run Check
       if (isDryRun) {
+        const keys = outreach.outreachKeys(identity);
+        if (keys.some(key => simulatedKeys.has(key))) {
+          skipDuplicate();
+          continue;
+        }
+        keys.forEach(key => simulatedKeys.add(key));
         sentCount++;
         results.push({
           email,
@@ -2866,54 +3895,86 @@ app.post('/api/send', upload.single('resume'), async (req, res) => {
         continue;
       }
 
-      // 3. Real Send Dispatch
-      const personalizedSubject = subjectTemplate
-        .replace(/{{\s*name\s*}}/gi, displayName)
-        .replace(/{{\s*company\s*}}/gi, displayCompany);
-
-      const currentSenderUser = process.env.GMAIL_USER || getDefaultSenderAccount();
-      let personalizedMessage = messageTemplate
-        .replace(/{{\s*name\s*}}/gi, displayName)
-        .replace(/{{\s*company\s*}}/gi, displayCompany);
-
-      const allKnownSenders = getSenderAccounts().map(a => a.user).filter(Boolean);
-      allKnownSenders.forEach(u => {
-        personalizedMessage = personalizedMessage.split(u).join(currentSenderUser);
-      });
-      personalizedMessage = personalizedMessage
-        .replace(/{{\s*(sender_email|email|my_email)\s*}}/gi, currentSenderUser)
-        .replace(
-          /(Ketan Tiwari\s*\n\s*)([a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,})/i,
-          `$1${currentSenderUser}`
-        );
-
-      const mailOptions = {
-        from: senderName ? `"${senderName}" <${process.env.GMAIL_USER}>` : process.env.GMAIL_USER,
-        to: email,
-        subject: personalizedSubject,
-        text: personalizedMessage,
-        html: personalizedMessage.replace(/\n/g, '<br/>'),
-        attachments: [
-          {
-            filename: resumeFileName || 'Resume.pdf',
-            content: resumeFileBuffer,
-            contentType: 'application/pdf'
-          }
-        ]
-      };
-
+      const reservation = reserveSender();
+      if (!reservation) {
+        deferredCount++;
+        results.push({ email, name: displayName, company: displayCompany, status: 'deferred_sender_limit',
+          error: 'All senders have reached their daily limit.', timestamp: new Date().toISOString() });
+        continue;
+      }
+      const currentSenderUser = reservation.account.user;
       try {
-        const info = await transporter.sendMail(mailOptions);
+        // 3. Real Send Dispatch
+        const personalizedSubject = subjectTemplate
+          .replace(/{{\s*name\s*}}/gi, displayName)
+          .replace(/{{\s*company\s*}}/gi, displayCompany);
+
+        let personalizedMessage = messageTemplate
+          .replace(/{{\s*name\s*}}/gi, displayName)
+          .replace(/{{\s*company\s*}}/gi, displayCompany);
+
+        const allKnownSenders = getSenderAccounts().map(a => a.user).filter(Boolean);
+        allKnownSenders.forEach(u => {
+          personalizedMessage = personalizedMessage.split(u).join(currentSenderUser);
+        });
+        personalizedMessage = personalizedMessage
+          .replace(/{{\s*(sender_email|email|my_email)\s*}}/gi, currentSenderUser)
+          .replace(
+            /(Ketan Tiwari\s*\n\s*)([a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,})/i,
+            `$1${currentSenderUser}`
+          );
+
+        const mailOptions = {
+          from: senderName ? { name: senderName, address: currentSenderUser } : currentSenderUser,
+          replyTo: currentSenderUser,
+          to: email,
+          subject: personalizedSubject,
+          text: personalizedMessage,
+          html: personalizedMessage.replace(/\n/g, '<br/>'),
+          attachments: [
+            {
+              filename: resumeFileName || 'Resume.pdf',
+              content: resumeFileBuffer,
+              contentType: 'application/pdf'
+            }
+          ]
+        };
+
+        const transporter = createTransporter(reservation.account);
+        const info = await outreach.sendOnce({ ...identity, email }, () => {
+          requireAvailableSender(reservation.account);
+          return transporter.sendMail(mailOptions);
+        });
         sentCount++;
-        results.push({
+        const entry = {
           email,
           name: displayName,
           company: displayCompany,
+          senderAccount: currentSenderUser,
           status: 'sent',
           messageId: info.messageId,
           timestamp: new Date().toISOString()
-        });
+        };
+        sentLogManager.recordEntry(entry);
+        results.push({ ...entry, deliveryStatus: 'accepted' });
       } catch (err) {
+        if (err.code === 'GMAIL_SENDER_LIMITED' || isGmailDailyLimit(err)) {
+          if (isGmailDailyLimit(err)) markGmailLimited(reservation.account.user);
+          deferredCount++;
+          results.push({ email, name: displayName, company: displayCompany, status: 'deferred_sender_limit',
+            error: 'Gmail temporarily limited the selected sender.', timestamp: new Date().toISOString() });
+          continue;
+        }
+        if (err.code === 'SENDER_REMOVED') {
+          deferredCount++;
+          results.push({ email, name: displayName, company: displayCompany, status: 'deferred_sender_limit',
+            error: 'The selected sender was disconnected.', timestamp: new Date().toISOString() });
+          continue;
+        }
+        if (err.code === 'OUTREACH_DUPLICATE') {
+          skipDuplicate();
+          continue;
+        }
         failedCount++;
         const parseResult = suppressionService.parseSmtpError(err);
         if (parseResult.isHardBounce) {
@@ -2950,6 +4011,8 @@ app.post('/api/send', upload.single('resume'), async (req, res) => {
             timestamp: new Date().toISOString()
           });
         }
+      } finally {
+        reservation.release();
       }
 
       if (i < validRecipients.length - 1) {
@@ -2960,7 +4023,7 @@ app.post('/api/send', upload.single('resume'), async (req, res) => {
     res.json({
       success: true,
       dryRun: isDryRun,
-      summary: { total: validRecipients.length, sent: sentCount, failed: failedCount, suppressed: suppressedCount, deferred: deferredCount },
+      summary: { total: validRecipients.length, sent: sentCount, failed: failedCount, suppressed: suppressedCount, deferred: deferredCount, duplicates: duplicateCount },
       results
     });
   } catch (err) {
@@ -2984,19 +4047,19 @@ app.get('*', (req, res) => {
 });
 
 // Start Server
-app.listen(PORT, () => {
+app.listen(PORT, '127.0.0.1', () => {
   const accounts = getSenderAccounts();
   const activeCount = accounts.filter(a => a.active).length;
   console.log(`===========================================`);
-  console.log(`🚀 Resume Blaster with Quad Autopilot on PORT ${PORT}`);
+  console.log(`🚀 Resume Blaster with Multi-Sender Autopilot on PORT ${PORT}`);
   console.log(`📧 Senders Configured (${activeCount}/${accounts.length} Active):`);
   accounts.forEach((a, i) => {
     console.log(`   ${i + 1}. ${a.user} [${a.active ? 'ACTIVE' : 'PENDING APP PASSWORD'}]`);
   });
   console.log(`🛡️ Cross-Account Zero-Overlap Deduplication: ENABLED`);
   console.log(`🌍 Target Reach: WORLDWIDE (US, EU, UK, Canada, APAC, India, Remote)`);
-  console.log(`⏱️ Autopilot Engine: 60 Emails/Batch + 6-Min Pause`);
-  console.log(`🎯 Daily Goal: ${Math.max(100, activeCount * 100)} Emails (100/account safe cap, up to 400)`);
+  console.log(`⏱️ Autopilot Engine: 60 Emails/Batch • Zero-Break Continuous Dispatch`);
+  console.log(`🎯 Daily Goal: ${campaignLimits(accounts).total} emails across active senders`);
   console.log(`🌐 Web UI: http://localhost:${PORT}`);
   console.log(`===========================================`);
 });
@@ -3030,7 +4093,7 @@ async function runPeriodicInboxSync(reason = '5-min cycle') {
         campaignEngine.addLiveLog('REPLY', `🎯 ${gCount} genuine HR response(s) available in your Inbox Radar!`, 'success');
       }
 
-      // 🧹 AUTONOMOUS MULTI-INBOX PURGE: Automatically sweep & clean delivery failures across all inboxes every 5 mins (Zero permission needed)
+      // 🧹 AUTONOMOUS MULTI-INBOX PURGE: Automatically sweep & clean delivery failures across all inboxes every 30s (Zero permission needed)
       try {
         const autoCleanRes = await bouncePurgeService.autoPurgeAllAccounts({ purgeSent: true, sweepHistorical: true });
         lastAutoPurgeAt = new Date().toISOString();
@@ -3038,10 +4101,42 @@ async function runPeriodicInboxSync(reason = '5-min cycle') {
         lastAutoPurgeSummary = autoCleanRes;
         if (autoCleanRes && autoCleanRes.totalPurged > 0) {
           console.log(`[AUTO-SYNC] Automatically purged ${autoCleanRes.totalInboxPurged || 0} inbox bounces and ${autoCleanRes.totalSentPurged || 0} sent emails across inboxes into Trash.`);
-          campaignEngine.addLiveLog('PURGE', `🧹 [5-MIN AUTONOMOUS SWEEP] Cleaned ${autoCleanRes.totalInboxPurged || 0} inbox bounces and ${autoCleanRes.totalSentPurged || 0} sent emails across all ${activeAccs.length} inboxes to Trash! Zero trace in Gmail.`, 'success');
+          campaignEngine.addLiveLog('PURGE', `🧹 [30-SEC GHOST SWEEP] Cleaned ${autoCleanRes.totalInboxPurged || 0} inbox bounces and ${autoCleanRes.totalSentPurged || 0} sent emails across all ${activeAccs.length} inboxes to Trash! Zero trace in Gmail.`, 'success');
         }
       } catch (cleanErr) {
         console.warn('[AUTO-SYNC] Auto-clean notice:', cleanErr.message);
+      }
+
+      // 🎯 AUTONOMOUS REFERRAL REROUTE (Lead Rescue)
+      try {
+        const pendingRefs = await referralRerouteService.findPendingReferrals();
+        if (pendingRefs && pendingRefs.length > 0) {
+          console.log(`[AUTO-SYNC] Found ${pendingRefs.length} pending referral(s). Dispatching tailored applications...`);
+          for (const ref of pendingRefs) {
+            try {
+              const res = await referralRerouteService.dispatchReferralEmail(ref);
+              if (res && res.success) {
+                console.log(`[REFERRAL RESCUE] Successfully dispatched tailored application to ${ref.targetEmail} (${ref.company})`);
+                campaignEngine.addLiveLog('REROUTE', `🎯 [Referral Rescue] Dispatched tailored application + resume to referred contact ${ref.targetEmail} (${ref.company})!`, 'success');
+              }
+            } catch (dispatchErr) {
+              console.warn(`[REFERRAL RESCUE] Dispatch warning for ${ref.targetEmail}:`, dispatchErr.message);
+            }
+          }
+        }
+      } catch (refErr) {
+        console.warn('[AUTO-SYNC] Referral reroute notice:', refErr.message);
+      }
+
+      // 🌟 TATA TRUST SPECIAL VIP WATCHER
+      try {
+        const tataRes = await tataTrustWatcher.syncTataTrust();
+        if (tataRes && tataRes.newItemsCount > 0) {
+          console.log(`🚨🚨🚨 [TATA TRUST ALERT] ${tataRes.newItemsCount} NEW TATA TRUST REPLY DETECTED AND STORED!`);
+          campaignEngine.addLiveLog('TATA_ALERT', `🚨 [VIP ALERT] Brand new reply received from Tata Trust! Stored in database & popup queued.`, 'error');
+        }
+      } catch (tataErr) {
+        console.warn('[AUTO-SYNC] Tata Trust check notice:', tataErr.message);
       }
     }
   } catch (err) {
@@ -3051,15 +4146,12 @@ async function runPeriodicInboxSync(reason = '5-min cycle') {
   }
 }
 
-// Initial auto-sync 10 seconds after boot
-setTimeout(() => {
-  runPeriodicInboxSync('initial boot');
-}, 10 * 1000);
-
-// Auto-sync every 5 minutes continuously
-setInterval(() => {
-  nextAutoPurgeAt = Date.now() + AUTO_SYNC_INTERVAL_MS;
-  runPeriodicInboxSync('5-min recurring cycle');
-}, AUTO_SYNC_INTERVAL_MS);
+if (!manualStartup) {
+  setTimeout(() => runPeriodicInboxSync('initial boot'), 5000);
+  setInterval(() => {
+    nextAutoPurgeAt = Date.now() + AUTO_SYNC_INTERVAL_MS;
+    runPeriodicInboxSync('30-sec recurring cycle');
+  }, AUTO_SYNC_INTERVAL_MS);
+}
 
 
