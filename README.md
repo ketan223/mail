@@ -1,199 +1,204 @@
-# 🚀 Autonomous Quad-Engine Resume Blaster & HR Outreach Platform
+# Resume Blaster — Job Search & Outreach Workspace
 
-An enterprise-grade, autonomous cold outreach platform built for software engineers to systematically dispatch highly personalized job applications, internship inquiries, and engineering portfolios directly to Tech HRs, Talent Acquisition Leaders, and Founders worldwide.
+A self-hosted job application and recruiter outreach workspace for technology internships, early-career roles, remote opportunities and company hiring drives. It combines live opportunity discovery with Gmail outreach, response tracking and application management in one dashboard.
 
-Powered by a **Quad-Gmail load-balanced SMTP engine**, **RFC 5321 DNS MX pre-flight mailbox verification**, an **Autonomous Lead Discovery Engine (250 Indian Startups + 150 Foreign Tech Companies/day)**, a **Strict 6-Minute Batch Cooldown Controller**, and an **Autonomous Bidirectional Gmail Bounce & Sent-Mail Purge Service**.
+## What the application does
 
----
+| Workspace | Function |
+| --- | --- |
+| AI Autopilot | Discovers hiring contacts, validates recipients and runs resumable multi-account outreach. |
+| PDF Campaign | Extracts contacts from uploaded PDFs, prepares personalized messages and sends selected applications. |
+| Opportunity Radar | Scans Mumbai-area tech internships, jobs and upcoming walk-in drives, with links to the source or application page. |
+| Foreign Targets | Browse international companies and target remote and global technology roles. |
+| Inbox Radar | Synchronizes configured Gmail inboxes, classifies recruiter replies, assessments, interviews and automated responses. |
+| Follow-up Queue | Shows follow-up eligibility and excludes candidates who have replied or bounced. |
+| Bounce Cleanup | Reviews and reconciles delivery failures, manages suppression and provides an audit history of cleanup. |
+| Tata Trust | Tracks relevant incoming replies and surfaces new alerts. |
 
-## 🌟 Core Highlights & Architectural Features
+### Dynamic Gmail sender management
 
-### 1. 🔄 Quad-Account Multi-Sender Load Balancing
-- **Multi-Sender Account Rotation**: Rotates round-robin across configured Gmail accounts:
-  - `sender_account_1@gmail.com`
-  - `sender_account_2@gmail.com`
-  - `sender_account_3@gmail.com`
-  - `sender_account_4@gmail.com`
-- **Safe Daily Quotas**: Strict cap of 100 emails/account/day (total 400 emails/day), well within Google's safe SMTP threshold.
-- **Cross-Account Zero-Overlap Deduplication**: Centralized persistent tracking in `sent_log.json` guarantees that no company, HR contact, or domain is ever emailed twice across any of the sender accounts.
+Add, update or remove a sender from the AI Autopilot dashboard. The number of accounts is configurable through the UI. The backend verifies Gmail credentials before saving a new account, encrypts locally added app passwords and makes each active account available to the sending engine.
 
-### 2. 🌍 Autonomous Dual-Engine Lead Discovery (400 Emails/Day)
-- **Target Distribution**:
-  - 🇮🇳 **250 Indian Tech Startups & Product Scaleups / day**: Mumbai, Bengaluru, Pune, Delhi-NCR, Hyderabad, and remote tech hubs.
-  - 🌐 **150 Foreign / Global Tech Companies / day**: United States, United Kingdom, European Union, Canada, APAC, and global remote-first engineering teams.
-- **Directory Backing**: 1,000+ pre-verified companies and dynamic lead generation with RFC-compliant mailbox pattern resolution (`careers@`, `talent@`, `jobs@`, `engineering-jobs@`).
+- New senders default to 100 messages per day, configurable from 1 to 150 per sender.
+- Environment-configured accounts default to 150 messages per day unless a limit is specified.
+- Daily campaign capacity is calculated from the sum of active sender limits. The current regional allocation is approximately 5/6 India and 1/6 foreign targets.
+- For example, four accounts configured for 150 each provide an application cap of 600 messages per day (500 India and 100 foreign).
+- Sender rotation skips disabled, capped and provider-limited accounts. The engine can wake when new sender capacity becomes available.
+- Removing a sender removes its stored credential and prevents further dispatch through the removed account.
+- A Gmail sending-limit response triggers a per-account 24-hour hold, persists the hold across restarts and allows remaining eligible senders to continue. The dashboard displays provider limits separately from application quotas.
 
-### 3. ⏱️ Strict 6-Minute Batch Cooldown Engine
-- **Micro-Batches**: Dispatches in controlled batches of **60 emails** (15 emails evenly distributed across each of the 4 sender inboxes).
-- **Hard 6-Minute Cooldown Ceiling**: Between batches, the engine enters an exact **6-minute cooldown break (360,000 ms)**.
-- **Background Break Tasks**: During the 6-minute pause, the engine automatically runs mailbox verification and background purge routines so the next batch is 100% prepared.
-- **State Persistence & Crash Recovery**: `campaign_state.json` saves batch numbers, queue position, and timer timestamps; if the server restarts, it automatically resumes from the exact minute left in the break.
+The configured limits are application ceilings. Gmail can impose lower temporary limits, and actual send counts depend on eligible leads and provider responses.
 
-### 4. 🧹 Autonomous Bidirectional Gmail Bounce & Sent-Mail Purge Engine
-- **Dual-Sided Cleaning**: When a mailbox fails (e.g. `Address not found`, `550 5.1.1`, `User unknown`, or `Mail Delivery Subsystem`):
-  1. **Inbox Cleaning**: Automatically purges the non-delivery notice from the Gmail `INBOX` into `[Gmail]/Bin` or `[Gmail]/Trash`.
-  2. **Sent Mail Cleaning**: Immediately queries `[Gmail]/Sent Mail` for the original outgoing email to that failed address and moves it to `[Gmail]/Bin` or `[Gmail]/Trash`.
-- **Zero Gmail Trace**: Completely eliminates the annoying *"This reply to this message was deleted"* thread ghosting from Gmail.
-- **Permanent Suppression**: Appends failed recipients to `suppression_list.json` and marks them in `sent_log.json` so they are never contacted again.
-- **Recruiter Safety**: 100% safe — human recruiter replies, assessments, and interview invites are strictly protected and never touched.
+### Opportunity Radar
 
-### 5. 📥 5-Minute Automated Multi-Inbox Response Tracker & Classifier
-- **Background Daemon**: Autonomous 5-minute IMAP sync cycle across all 4 Gmail inboxes simultaneously.
-- **Smart Reply Classification**:
-  - 🟢 **Interview Invitations / Call Requests**
-  - 🟡 **Coding Assessments & Assignment Links**
-  - 🔵 **Human Recruiter Inquiries**
-  - ⚪ **Automated Acknowledgements & Auto-responders**
-- Interactive Inbox tab in the UI displaying full thread snippets, sender badges, and direct 1-click deep links to Gmail search.
+Use **Scan Mumbai** to launch live searches for technical roles in Mumbai and the metropolitan region, including Andheri, Goregaon, Dadar, Kurla, Ghatkopar, Powai, Navi Mumbai and Thane.
 
-### 6. 🛡️ RFC 5321 DNS MX Pre-Flight Mailbox Validation
-- Checks DNS MX records, domain syntax, and A/AAAA network records prior to sending.
-- Skips dead domains and inactive servers before any email is dispatched, protecting domain reputation.
-- Pluggable support for third-party email verification APIs (Abstract, ZeroBounce, Hunter).
+- Searches public job boards, company career pages, ATS listings and walk-in announcements.
+- Separates walk-in drives from online opportunities through hiring-mode filters.
+- Walk-in results require an actionable date within the current five-day look-ahead window and a Mumbai-region location.
+- Prioritizes direct company or ATS application links where available, with source links for listings and announcements.
+- Filters closed, expired and irrelevant results, and supports saving opportunities and tracking application status.
+- Uses parallel Tavily searches and bounded enrichment requests for a responsive Mumbai scan. The number of credits consumed varies with the requests made. Search coverage, results and duration depend on the available sources and API limits.
 
-### 7. 🎨 High-Performance Reactive Operator UI
-- **Live Dispatch Stream**: Real-time log terminal with color-coded tags (`SUCCESS`, `BREAK`, `PURGE`, `DISCOVER`, `SYNC`, `SKIP`).
-- **Interactive Email Live Preview**: Type subject and cover message with `{{name}}` and `{{company}}` tags and see an instant real-time rendered preview.
-- **Dynamic Config Controls**: 1-click settings for break duration (strictly defaulting to 6 minutes), batch size, target location, and dry-run simulation mode.
-- **Vault & PDF Uploader**: Drag & drop resume PDF upload with live preview and history tracking.
+### Outreach and delivery handling
 
----
+- Continuous dispatch is the default, with a batch size of 60 and a zero-minute scheduled break. Configurable cooldowns, pause, resume and stop are supported.
+- The engine persists campaign state and uses shared outreach claims and historical delivery records to prevent overlapping applications across accounts.
+- Recipient validation includes address syntax, DNS routing checks and optional third-party mailbox verification.
+- SMTP acceptance records acceptance by the mail provider. A later delivery notice can update the delivery result.
+- Inbox synchronization reconciles later bounce notifications, records failed delivery and suppresses unsuitable addresses.
+- The cleanup workflow distinguishes clear delivery failures from messages that need review and retains an audit trail.
+- Resume selection and frozen application templates are managed through the campaign configuration and document vault.
 
-## 📁 Repository Structure
+### Dashboard and access
 
-```
-c:/HR_EMAIL/
-├── README.md                            # Comprehensive platform documentation
-├── MASTER_UPGRADE_BLUEPRINT_FOR_AI.md  # Architectural blueprint & engineering specs
-├── Ketan_Resume.pdf                     # Active applicant resume PDF
-├── .gitignore                           # Excludes .env, node_modules, logs, and artifacts
-├── backend/
-│   ├── server.js                        # Master Express server, API routes, and state machine
-│   ├── package.json                     # Node.js dependencies and test scripts
-│   ├── .env.example                     # Environment variables template
-│   ├── Ketan_Resume.pdf                 # Server-side resume asset
-│   ├── services/
-│   │   ├── bouncePurgeService.js        # Bidirectional Inbox & Sent-Mail IMAP cleaner
-│   │   ├── inboxTracker.js              # Multi-inbox IMAP poller & reply classifier
-│   │   ├── emailValidator.js            # RFC 5321 DNS MX & syntax validator
-│   │   ├── suppressionService.js        # Bounce & opt-out suppression list manager
-│   │   └── aiCompanyDiscovery.js        # Lead generation & directory resolution
-│   ├── data/
-│   │   ├── company_directory.js         # Indian Tech Startups & scaleups dataset
-│   │   ├── foreign_company_directory.js # Foreign / Global tech enterprises dataset
-│   │   ├── fresh_indian_companies.json  # Supplemental curated startup pool
-│   │   ├── campaign_state.json          # Live engine state (queue, timer, pauseMs)
-│   │   ├── sent_log.json                # Deduplication audit trail of all sent applications
-│   │   ├── suppression_list.json        # Permanent suppression list of failed addresses
-│   │   ├── inbox_responses.json         # Synced recruiter replies across all inboxes
-│   │   ├── classified_replies.json      # Structured categorized recruiter responses
-│   │   ├── bounce_purge_log.json        # Audit log of purged bounces & sent emails
-│   │   ├── email_audit_log.json         # Real-time event log of all engine actions
-│   │   └── hr_contacts.json             # Preloaded recruiter contacts dataset
-│   ├── scripts/                         # Directory builders, scrapers, and IMAP test utilities
-│   └── tests/
-│       └── emailValidation.test.js      # Unit tests for RFC & MX email verification
-└── frontend/
-    ├── index.html                       # High-contrast mission control dashboard
-    ├── styles.css                       # Responsive dark-theme modern CSS
-    └── app.js                           # Frontend controller, polling, and preview renderer
+The responsive workspace includes live counters, sender status cards, campaign logs, inbox views, application tracking and a resume preview. Choose from seven themes — Cobalt, Dark, Forest, Amazon, Flipkart, Meta and Sand. The browser remembers the selected theme.
+
+The default installation opens the local workspace directly. Optional owner signup, sign-in and API access protection can be enabled through configuration.
+
+## Quick start
+
+### Requirements
+
+- Node.js 18 or newer and npm (Node.js 20 or newer recommended).
+- One or more Gmail accounts with two-step verification and app passwords for live outreach or inbox operations.
+- A PDF resume for outgoing applications.
+- A Tavily API key for the full live Opportunity Radar search. Mumbai scans can also use supported public boards. Gemini keys are optional for supported AI discovery workflows.
+
+### Installation
+
+```powershell
+git clone https://github.com/ketan223/mail.git
+cd mail
+npm --prefix backend ci
+Copy-Item backend/.env.example backend/.env
 ```
 
----
+Set the credentials in `backend/.env`, or leave Gmail credentials blank and connect senders using the dashboard. Remove unused placeholder values from the example file before starting.
 
-## ⚙️ Configuration & Setup
-
-### 1. Prerequisites
-- Node.js (v18.0.0 or higher recommended)
-- 1 to 4 Gmail accounts with 2-Step Verification enabled and a 16-character [App Password](https://myaccount.google.com/apppasswords).
-
-### 2. Environment Configuration
-Create a `.env` file in the `backend/` directory based on `backend/.env.example`:
-
-```env
-# Primary Sender Account
-GMAIL_USER=your_primary_email@gmail.com
-GMAIL_APP_PASSWORD=xxxx xxxx xxxx xxxx
-
-# Multi-Account Senders (Quad Load-Balanced)
-GMAIL_USER_1=your_account1@gmail.com
-GMAIL_APP_PASSWORD_1=xxxx xxxx xxxx xxxx
-GMAIL_USER_2=your_account2@gmail.com
-GMAIL_APP_PASSWORD_2=xxxx xxxx xxxx xxxx
-GMAIL_USER_3=your_account3@gmail.com
-GMAIL_APP_PASSWORD_3=xxxx xxxx xxxx xxxx
-GMAIL_USER_4=your_account4@gmail.com
-GMAIL_APP_PASSWORD_4=xxxx xxxx xxxx xxxx
-
-# Server Port
+```dotenv
 PORT=5000
+WORKSPACE_AUTH_ENABLED=false
+WORKSPACE_MANUAL_START=true
 
-# Optional Mailbox Verification Provider ('none' uses built-in DNS MX)
+# Optional environment-configured Gmail sender
+GMAIL_USER_1=
+GMAIL_APP_PASSWORD_1=
+GMAIL_DAILY_LIMIT_1=150
+
+# Live search and optional AI discovery
+TAVILY_API_KEY=
+GEMINI_API_KEY_1=
+
+# Optional third-party mailbox verification
 EMAIL_VERIFICATION_PROVIDER=none
+EMAIL_VERIFICATION_API_KEY=
 ```
 
----
+Additional initial Gmail accounts can use numbered variables `GMAIL_USER_2`, `GMAIL_APP_PASSWORD_2`, `GMAIL_DAILY_LIMIT_2`, and so on. Tavily also supports numbered keys such as `TAVILY_API_KEY_1`.
 
-## 🚀 Running the Platform
+| Setting | Purpose |
+| --- | --- |
+| `PORT` | HTTP port, default `5000`. Set `5050` to use the existing local workspace URL. |
+| `WORKSPACE_AUTH_ENABLED` | Enable optional owner registration and sign-in when `true`. |
+| `WORKSPACE_MANUAL_START` | When `true`, loads saved campaigns paused and disables the recurring inbox/cleanup daemon. |
+| `TAVILY_VERIFICATION_MODE` | Controls Tavily lead verification mode. The default is `strict`. |
+| `EMAIL_VERIFICATION_PROVIDER` | Optional `abstract`, `zerobounce` or `hunter` provider. The default is `none`. |
 
-### 1. Start the Backend Server
+Start the application from the repository root.
+
 ```powershell
-cd c:\HR_EMAIL\backend
-npm start
-```
-The server will initialize on `http://localhost:5000`:
-- Connects and verifies SMTP transporters for all active Gmail accounts.
-- Restores previous campaign state and deduplication logs from disk.
-- Launches the 5-minute automated inbox and bounce purge sync daemon.
-
-### 2. Access the Operator Dashboard
-Open your web browser and navigate to:
-```
-http://localhost:5000
+npm --prefix backend start
 ```
 
-### 3. Launching an Outreach Campaign
-1. **Upload Resume**: Attach your PDF resume via the Document Vault or upload area.
-2. **Review Cover Message**: Customize your subject and message body using dynamic placeholders:
-   - `{{name}}`: Recruiter or Hiring Manager Name.
-   - `{{company}}`: Target Company Name.
-   - `{{sender_email}}`: Active sending Gmail address.
-3. **Select Campaign Mode**:
-   - **Autonomous Dual-Engine**: Automatically finds and targets **250 Indian Startups + 150 Foreign Tech Companies** with zero manual contact entry.
-   - **Manual Extracted Contacts**: Select specific recruiters from the preloaded 1,842 HR contacts database.
-4. **Cooldown & Batch Settings**:
-   - Default batch size: `60` emails.
-   - Default cooldown pause: `6` minutes (strictly locked to safe pacing).
-5. **Start Outreach**: Click **"Start Autonomous Outreach"**. Watch the real-time log stream, progress counters, and countdown timer update live.
+Open [http://localhost:5000](http://localhost:5000) (or your configured port). Express serves the API and frontend from the same process.
 
----
+### First campaign
 
-## 🧹 Manual & Automated Bounce Purge Operations
+1. Open **AI Autopilot** and add your Gmail accounts using their email addresses and app passwords.
+2. Set the sender limits and verify Gmail connectivity.
+3. Review the selected resume, message and campaign settings.
+4. Use dry-run mode to validate the queue without dispatching emails.
+5. Start or resume outreach when ready. Watch the sender counters, campaign status and live logs.
+6. Open **Inbox Radar** to review responses and **Bounce Cleanup** to inspect failed deliveries.
+7. Open **Opportunity Radar** independently to scan, save and apply to current listings.
 
-The platform features an on-demand API and UI trigger to clean your Gmail accounts at any time:
+To enable owner authentication, set `WORKSPACE_AUTH_ENABLED=true`, restart and complete owner signup on the login page.
 
-- **Automated Trigger**: Runs automatically during every 6-minute batch break and every 5-minute background sync cycle.
-- **Manual Trigger**: Click **"Run Inbox Cleaner"** in the UI, or call:
-  ```bash
-  curl -X POST http://localhost:5000/api/inbox/purge-bounces
-  ```
-- **What It Does**:
-  1. Searches `INBOX` for bounce notices and moves them to Trash/Bin.
-  2. Searches `[Gmail]/Sent Mail` for the corresponding failed sent emails and moves them to Trash/Bin.
-  3. Updates `suppression_list.json` and records the audit event in `bounce_purge_log.json`.
+## Technology and architecture
 
----
+- **Frontend:** HTML, CSS and vanilla JavaScript with browser-side polling and local theme preferences.
+- **Backend:** Node.js and Express REST endpoints, Nodemailer SMTP, Gmail IMAP, Mailparser, Multer and PDF Parse.
+- **Search:** Tavily Search and Extract, public hiring boards, ATS sources and optional Gemini-assisted discovery.
+- **Persistence:** Local JSON state, contact directories, partitioned delivery history, outreach claims and encrypted sender credentials.
 
-## 🧪 Testing
+```text
+Browser dashboard
+      |
+      v
+Express API (backend/server.js)
+      |-- Campaign engine --> validation + deduplication --> Gmail SMTP
+      |-- Sender accounts --> encrypted local credential store
+      |-- Inbox / delivery reconciliation --> Gmail IMAP
+      |-- Opportunity Radar --> Tavily + public hiring boards / ATS
+      |-- Local state, history, suppression and application tracking
+```
 
-Run pre-flight DNS MX validation and email verification unit tests:
+## Repository layout
+
+```text
+mail/
+├── README.md
+├── MASTER_UPGRADE_BLUEPRINT_FOR_AI.md
+├── LOCKED_EMAIL_TEMPLATES.json
+├── backend/
+│   ├── server.js
+│   ├── .env.example
+│   ├── config/              # Frozen application templates
+│   ├── data/                # Contact directories and local runtime state
+│   ├── services/            # Sender accounts, outreach, search and inbox services
+│   ├── scripts/             # Discovery and maintenance utilities
+│   └── tests/               # Automated regression tests
+├── frontend/
+│   ├── index.html
+│   ├── app.js
+│   ├── styles.css
+│   ├── workspace.css
+│   ├── auth.html
+│   └── auth.js
+└── mcp-server/              # Optional MCP integration
+```
+
+See [the current architecture and maintenance guide](MASTER_UPGRADE_BLUEPRINT_FOR_AI.md) for service boundaries, API routes and state behavior.
+
+## Common API operations
+
+| Method | Endpoint | Operation |
+| --- | --- | --- |
+| GET | `/api/health` | Application health |
+| GET / POST | `/api/senders` | List or add senders |
+| PATCH / DELETE | `/api/senders/:id` | Update limit or remove sender |
+| POST | `/api/autonomous/start` | Start autonomous campaign |
+| POST | `/api/autonomous/pause`, `/api/autonomous/resume` | Pause or resume campaign |
+| POST | `/api/autonomous/stop` | Stop campaign |
+| GET | `/api/autonomous/status` | Current progress and limit reason |
+| POST | `/api/opportunities/hiring-drives/scan` | Scan current opportunities |
+| GET | `/api/opportunities/hiring-drives` | Read the saved scan |
+| GET | `/api/inbox/responses` | Inbox response list |
+| POST | `/api/inbox/sync` | Synchronize inboxes |
+| GET | `/api/bounces/preview` | Review delivery failures |
+| GET | `/api/follow-ups` | Follow-up queue |
+
+## Testing
+
 ```powershell
-cd c:\HR_EMAIL\backend
-npm test
+npm --prefix backend test
 ```
 
----
+The suite covers recipient validation, email decoding and classification, inbox behavior, delivery reconciliation, hiring-drive freshness, owner authentication, sender capacity, duplicate outreach and follow-up eligibility.
 
-## 🔒 Security & Privacy Notice
-- **App Passwords & Credentials**: Never commit `.env` or plain-text passwords to version control. The root `.gitignore` strictly protects `.env`, `.env.*`, and temporary uploads.
-- **Suppression Protection**: Once an address or domain fails, it is permanently locked out to protect Gmail account health and reputation.
+## Local data and privacy
+
+Keep `backend/.env`, app passwords, API keys, sender credential storage, owner state, campaign history, inbox contents and personal documents private. Runtime data lives in the local workspace. Back up local sender storage together with its encryption key when migrating an installation. The sample environment configuration contains placeholders only.
+
+The project is designed for a local operator workspace. External hosting requires deployment-specific access controls, persistent storage, HTTPS and an appropriate credential management setup.
